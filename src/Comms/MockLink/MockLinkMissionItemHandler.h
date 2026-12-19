@@ -76,6 +76,8 @@ public:
 
     /// Test-only: the mission item stored at seq, as written by the GCS
     mavlink_mission_item_int_t missionItem(uint16_t seq) const { return _missionItems.value(seq); }
+
+    uint16_t currentMissionSeq() const { return _currentMissionSeq; }
     void clearRequestListCounts() { _requestListCounts.clear(); }
 
 private slots:
@@ -87,6 +89,7 @@ private:
     void _handleMissionItem(const mavlink_message_t &msg);
     void _handleMissionCount(const mavlink_message_t &msg);
     void _handleMissionClearAll(const mavlink_message_t &msg);
+    void _handleMissionSetCurrent(const mavlink_message_t& msg);
     void _requestNextMissionItem(int sequenceNumber);
     void _sendAck(MAV_MISSION_RESULT ackType) const;
     void _startMissionItemResponseTimer();
@@ -111,5 +114,6 @@ private:
     bool _failReadRequest1FirstResponse = true;
     bool _failWriteMissionCountFirstResponse = true;
     bool _failWriteFinalAckFirstResponse = true;
+    uint16_t _currentMissionSeq = 0;
     QMap<MAV_MISSION_TYPE, int> _requestListCounts;
 };

@@ -2,9 +2,9 @@
 
 #include "BaseClasses/VehicleTestManualConnect.h"
 
-/// Tests for VEGA ARIES firmware identification, 114-parameter metadata/MockLink consistency,
-/// scoped float-encoded Int32 wire codec, parameter lifecycle/fault handling, RAM-only reboot
-/// semantics, and frame configuration.
+/// Tests for VEGA ARIES firmware identification, 168-parameter metadata/MockLink consistency,
+/// scoped float-encoded Int32 wire codec, parameter lifecycle/fault handling, Phase 4 arming/motors/
+/// tuning/MicroSD logs/VBL2 flasher, and frame configuration.
 class VEGAPluginTest : public VehicleTestManualConnect
 {
     Q_OBJECT
@@ -29,4 +29,8 @@ private slots:
     void _testVegaSessionAnalytics();
     void _testVegaDiagnosticsAndEventTimeline();
     void _testVegaTelemetryLogAnalysis();
+    void _testVegaPhase1TruthAndValidation();
+    void _testVegaPhase2PersistenceImportExportAndRotation();
+    void _testVegaPhase3CalibrationRadioPowerModesSafety();
+    void _testVegaPhase4MotorsArmingTuningLogsAndFlasher();
 };

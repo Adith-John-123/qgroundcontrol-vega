@@ -297,6 +297,16 @@ public:
     void emitVegaDuplicateCommandAck(uint16_t commandId, uint8_t result);
     void setVegaMissionDropNextRequestList(bool dropOnce = true);
     void emitVegaUnexpectedMissionAck(MAV_MISSION_RESULT result);
+    void setVegaPrearmFailMask(uint32_t mask);
+    void setVegaSysErrorCounters(uint16_t c1, uint16_t c2, uint16_t c3, uint16_t c4);
+    void emitVegaNamedValueInt(const QString& name, qint32 value);
+    void setVegaCalVolatile(int volatileFlag);
+    void setVegaRcChannels(const QVector<int>& channels, uint8_t rssi = 180);
+    void setVegaSdStatus(int sdStatus);
+    void setVegaRateSetpointsDegS(float rollDegS, float pitchDegS, float yawDegS);
+    int lastVegaRebootMode() const;
+    int vegaMotorTestActiveMask() const;
+    bool vegaAttitudeTargetStreamEnabled() const;
 
     /// Simulates ArduPilot streaming MAG_CAL_REPORT(MAG_CAL_FAILED) after a failed onboard
     /// compass cal. Like real ArduPilot, the failed report keeps streaming until
@@ -492,11 +502,21 @@ private:
     void _sendVegaGlobalPositionInt();
     void _sendVegaGpsAndGlobalPos();
     void _sendVegaServoOutputRaw();
+    void _sendVegaAttitudeTarget();
     void _sendVegaNamedValueFloats();
     void _sendVegaSystemTime();
     void _sendVegaRcChannelsRaw();
     void _handleVegaRequestMessage(uint32_t messageId, const mavlink_command_long_t* versionRequest,
                                    uint8_t& commandResult);
+    void _handleVegaArmDisarm(float param1, float param2, uint8_t& commandResult);
+    void _handleVegaMotorTest(const mavlink_command_long_t& request, uint8_t& commandResult);
+    void _handleVegaFlightTermination(float param1, uint8_t& commandResult);
+    void _handleVegaPreflightStorage(float param1, uint8_t& commandResult);
+    void _handleVegaDoSetMode(float param1, float param2, uint8_t& commandResult);
+    void _handleVegaPreflightCalibration(const mavlink_command_long_t& request, uint8_t& commandResult);
+    void _handleVegaAccelCalPos(float param1, uint8_t& commandResult);
+    void _handleVegaCommandCancel(uint16_t canceledCmd = MAV_CMD_PREFLIGHT_CALIBRATION);
+    void _handleLogRequestEnd(const mavlink_message_t& msg);
     void _processSetMessageInterval(const mavlink_command_long_t& request, uint8_t& commandResult, bool& noAck);
 
     void _paramRequestListWorker();
@@ -772,6 +792,41 @@ private:
         double gnssSpeedMs = 0.0;
         uint16_t dropNextCommandAckId = 0;
         bool dropNextMissionRequestList = false;
+        uint32_t prearmFailMask = 0x0E00U;
+        uint16_t errorsCount1 = 0;
+        uint16_t errorsCount2 = 0;
+        uint16_t errorsCount3 = 0;
+        uint16_t errorsCount4 = 0;
+        bool flashValid = false;
+        qint32 storSeq = 0;
+        int sdStatus = 0;
+        qint32 bootFrameClass = 1;
+        qint32 bootFrameType = 1;
+        qint32 bootBrdRot = 0;
+        bool calActive = false;
+        int calType = 0;
+        int accelCalStep = 0;
+        quint32 calGeneration = 0;
+        bool rcCalActive = false;
+        bool rcValuesOverride = false;
+        std::array<uint16_t, 16> rcChannels{};
+        int rcCount = 0;
+        uint8_t rcRssi = 255;
+        uint8_t motorTestMask = 0;
+        uint8_t motorTestPct = 0;
+        uint16_t motorTestPwmUs = 0;
+        uint8_t motorTestOrder = 0;
+        uint8_t motorTestCount = 1;
+        uint8_t motorTestStep = 0;
+        uint32_t motorTestStepMs = 0;
+        qint64 motorTestStepStartMs = 0;
+        qint64 motorTestUntilMs = 0;
+        bool attitudeTargetStreamEnabled = false;
+        float rateSetpointRollDegS = 0.0f;
+        float rateSetpointPitchDegS = 0.0f;
+        float rateSetpointYawDegS = 0.0f;
+        int lastRebootMode = 0;
+        QMap<QString, QVariant> flashSavedParams;
     };
 
     mutable QMutex _vegaStateMutex;

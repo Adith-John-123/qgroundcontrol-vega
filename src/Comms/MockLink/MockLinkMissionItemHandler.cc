@@ -84,7 +84,7 @@ bool MockLinkMissionItemHandler::handleMavlinkMessage(const mavlink_message_t &m
         // Acks are received back for each MISSION_ITEM message
         break;
     case MAVLINK_MSG_ID_MISSION_SET_CURRENT:
-        // Sets the currently active mission item
+        _handleMissionSetCurrent(msg);
         break;
     case MAVLINK_MSG_ID_MISSION_CLEAR_ALL:
         _handleMissionClearAll(msg);
@@ -488,6 +488,28 @@ void MockLinkMissionItemHandler::setFailureMode(FailureMode_t failureMode, MAV_M
 {
     _failureMode = failureMode;
     _failureAckResult = failureAckResult;
+}
+
+void MockLinkMissionItemHandler::_handleMissionSetCurrent(const mavlink_message_t& msg)
+{
+    mavlink_mission_set_current_t setCurrent{};
+    mavlink_msg_mission_set_current_decode(&msg, &setCurrent);
+
+    if (mavlink_msg_get_target_sysid(&msg, mavlink_get_msg_entry(msg.msgid)) != _mockLink->vehicleId()) {
+        qCWarning(MockLinkMissionItemHandlerLog) << "Ignoring MISSION_SET_CURRENT for another system";
+        return;
+    }
+
+    if ((setCurrent.seq < static_cast<uint16_t>(_missionItems.size())) ||
+        ((setCurrent.seq == 0U) && _missionItems.isEmpty())) {
+        _currentMissionSeq = setCurrent.seq;
+    }
+
+    mavlink_message_t response{};
+    (void) mavlink_msg_mission_current_pack_chan(
+        _mockLink->vehicleId(), MAV_COMP_ID_AUTOPILOT1, _mockLink->mavlinkChannel(), &response, _currentMissionSeq,
+        static_cast<uint16_t>(_missionItems.size()), MISSION_STATE_UNKNOWN, 0, 0, 0, 0);
+    _mockLink->respondWithMavlinkMessage(response);
 }
 
 void MockLinkMissionItemHandler::shutdown()

@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <tuple>
 
 #include <QtCore/QtNumeric>
 
@@ -28,7 +29,40 @@ bool isWatchedVegaParam(const QString& name)
            name == QLatin1String("MAG_SUPPORTED") || name == QLatin1String("CAL_VOLATILE") ||
            name == QLatin1String("CAL_SCHEMA") || name == QLatin1String("RC_ENABLE") ||
            name == QLatin1String("RC_UART") || name == QLatin1String("RC_BAUD") ||
-           name == QLatin1String("RC_PROTO_CAP");
+           name == QLatin1String("RC_PROTO_CAP") || name == QLatin1String("BATT_PRES_MV") ||
+           name == QLatin1String("BRD_ROT") || name == QLatin1String("STOR_SEQ");
+}
+
+QString boardOrientationToString(int rotation)
+{
+    switch (rotation) {
+        case 0:
+            return QStringLiteral("None (0°)");
+        case 2:
+            return QStringLiteral("Yaw 90° (2)");
+        case 4:
+            return QStringLiteral("Yaw 180° (4)");
+        case 6:
+            return QStringLiteral("Yaw 270° (6)");
+        case 8:
+            return QStringLiteral("Roll 180° (8)");
+        case 10:
+            return QStringLiteral("Roll 180° / Yaw 90° (10)");
+        case 12:
+            return QStringLiteral("Pitch 180° / Roll 180° Yaw 180° (12)");
+        case 14:
+            return QStringLiteral("Roll 180° / Yaw 270° (14)");
+        case 16:
+            return QStringLiteral("Roll 90° (16)");
+        case 20:
+            return QStringLiteral("Roll 270° (20)");
+        case 24:
+            return QStringLiteral("Pitch 90° (24)");
+        case 25:
+            return QStringLiteral("Pitch 270° (25)");
+        default:
+            return QStringLiteral("Unsupported (%1)").arg(rotation);
+    }
 }
 
 QString gnssFixTypeToString(int fixType)
@@ -177,6 +211,13 @@ void VEGACapabilityModel::_connectVehicleSignals()
         _connectWatchedParameter(QStringLiteral("RC_PROTO_CAP"));
         _connectWatchedParameter(QStringLiteral("RC_UART"));
         _connectWatchedParameter(QStringLiteral("RC_BAUD"));
+        _connectWatchedParameter(QStringLiteral("BATT_PRES_MV"));
+        _connectWatchedParameter(QStringLiteral("BRD_ROT"));
+        _connectWatchedParameter(QStringLiteral("STOR_SEQ"));
+        _connectWatchedParameter(QStringLiteral("PWM_OPERATIONAL"));
+        _connectWatchedParameter(QStringLiteral("MOTOR_ENABLE"));
+        _connectWatchedParameter(QStringLiteral("FLIGHT_UNLOCK"));
+        _connectWatchedParameter(QStringLiteral("PID_SUPPORTED"));
     }
 
     if (VehicleGPSFactGroup* const gps = _vehicle->gpsFactGroup()) {
@@ -208,6 +249,9 @@ void VEGACapabilityModel::_onParametersReadyChanged(bool ready)
     _connectWatchedParameter(QStringLiteral("RC_PROTO_CAP"));
     _connectWatchedParameter(QStringLiteral("RC_UART"));
     _connectWatchedParameter(QStringLiteral("RC_BAUD"));
+    _connectWatchedParameter(QStringLiteral("BATT_PRES_MV"));
+    _connectWatchedParameter(QStringLiteral("BRD_ROT"));
+    _connectWatchedParameter(QStringLiteral("STOR_SEQ"));
     _evaluate();
 }
 
@@ -222,8 +266,7 @@ void VEGACapabilityModel::_onLinkStateChanged()
     const bool commLost = linkMgr && linkMgr->communicationLost();
     if (!hasLink || commLost) {
         _sysStatusReceived = false;
-        _sysStatusVoltageValid = false;
-        _sysStatusVoltageV = 0.0;
+        _lastSysStatusVoltageMv = UINT16_MAX;
         _sysStatusCurrentKnown = false;
         _sysStatusPercentKnown = false;
         _heartbeatReceived = false;
@@ -232,6 +275,8 @@ void VEGACapabilityModel::_onLinkStateChanged()
         _sysHlthCode = -1;
         _rcChannelsReceived = false;
         _lastRcChannelCount = 0;
+        _liveAutopilotCapabilitiesKnown = false;
+        _liveAutopilotCapabilityBits = 0;
     }
 
     _evaluate();
@@ -373,18 +418,15 @@ void VEGACapabilityModel::_onMavlinkMessageReceived(const mavlink_message_t& mes
         mavlink_sys_status_t sysStatus{};
         mavlink_msg_sys_status_decode(&message, &sysStatus);
 
-        const bool nextVoltageValid = (sysStatus.voltage_battery != UINT16_MAX) && (sysStatus.voltage_battery >= 500U);
-        const double nextVoltageV = nextVoltageValid ? (static_cast<double>(sysStatus.voltage_battery) / 1000.0) : 0.0;
         const bool nextCurrentKnown = (sysStatus.current_battery != -1);
         const bool nextPercentKnown = (sysStatus.battery_remaining >= 0) && (sysStatus.battery_remaining <= 100);
 
-        const bool changed = !_sysStatusReceived || (_sysStatusVoltageValid != nextVoltageValid) ||
-                             (_sysStatusVoltageV != nextVoltageV) || (_sysStatusCurrentKnown != nextCurrentKnown) ||
+        const bool changed = !_sysStatusReceived || (_lastSysStatusVoltageMv != sysStatus.voltage_battery) ||
+                             (_sysStatusCurrentKnown != nextCurrentKnown) ||
                              (_sysStatusPercentKnown != nextPercentKnown);
 
         _sysStatusReceived = true;
-        _sysStatusVoltageValid = nextVoltageValid;
-        _sysStatusVoltageV = nextVoltageV;
+        _lastSysStatusVoltageMv = sysStatus.voltage_battery;
         _sysStatusCurrentKnown = nextCurrentKnown;
         _sysStatusPercentKnown = nextPercentKnown;
 
@@ -415,6 +457,14 @@ void VEGACapabilityModel::_onMavlinkMessageReceived(const mavlink_message_t& mes
             _rcChannelsReceived = true;
             _evaluate();
         }
+    } else if (message.msgid == MAVLINK_MSG_ID_AUTOPILOT_VERSION) {
+        mavlink_autopilot_version_t apVer{};
+        mavlink_msg_autopilot_version_decode(&message, &apVer);
+        if (!_liveAutopilotCapabilitiesKnown || (_liveAutopilotCapabilityBits != apVer.capabilities)) {
+            _liveAutopilotCapabilitiesKnown = true;
+            _liveAutopilotCapabilityBits = apVer.capabilities;
+            _evaluate();
+        }
     }
 }
 
@@ -424,18 +474,20 @@ void VEGACapabilityModel::_evaluate()
         return;
     }
 
-    // Snapshot previous values so we only emit capabilitiesChanged() when something actually changed
-    const auto oldTuple = std::tie(
+    // Snapshot value copies before updating members; copying std::tie directly would alias mutated fields.
+    const auto currentValues = std::tie(
         _connectionState, _connectionDetail, _firmwareIdentityState, _firmwareIdentityString, _firmwareVersionString,
         _mavlinkCapabilitiesSummary, _parametersState, _parametersDetail, _parameterCount, _parametersVolatile,
         _frameParamState, _frameOperationalState, _frameClassValue, _frameClassLabel, _frameTypeValue, _frameTypeLabel,
-        _frameDetail, _imuState, _imuDetail, _baroState, _baroDetail, _gnssState, _gnssDetail, _gnssFixLabel,
-        _gnssSatelliteCount, _magState, _magDetail, _batteryState, _batteryDetail, _batteryVoltageKnown,
-        _batteryVoltageV, _batteryCurrentKnown, _batteryPercentKnown, _rcState, _rcDetail, _rcTelemetryPortDetail,
-        _rcChannelCount, _flightModesState, _flightModesDetail, _currentFlightModeLabel, _motorOutputState,
-        _motorOutputDetail, _armingState, _armingDetail, _sysHealthState, _sysHealthDetail, _missionState,
-        _missionDetail, _tuningState, _tuningDetail);
-    const auto prevSnapshot = oldTuple;
+        _brdRotValue, _brdRotLabel, _storSeq, _frameDetail, _imuState, _imuDetail, _baroState, _baroDetail, _gnssState,
+        _gnssDetail, _gnssFixLabel, _gnssSatelliteCount, _magState, _magDetail, _batteryState, _batteryDetail,
+        _batteryVoltageKnown, _batteryVoltageV, _batteryCurrentKnown, _batteryPercentKnown, _rcState, _rcDetail,
+        _rcTelemetryPortDetail, _rcChannelCount, _flightModesState, _flightModesDetail, _currentFlightModeLabel,
+        _motorOutputState, _motorOutputDetail, _armingState, _armingDetail, _prearmCheckBlocked, _sysHealthState,
+        _sysHealthDetail, _missionState, _missionDetail, _missionFenceSupported, _flightTerminationSupported,
+        _tuningState, _tuningDetail);
+    const auto prevSnapshot =
+        std::apply([](const auto&... values) { return std::make_tuple(values...); }, currentValues);
 
     // 1. Link & Connection
     VehicleLinkManager* const linkMgr = _vehicle->vehicleLinkManager();
@@ -472,11 +524,18 @@ void VEGACapabilityModel::_evaluate()
         _firmwareVersionString = tr("Unknown");
     }
 
-    if (_vehicle->capabilitiesKnown()) {
-        const uint64_t caps = _vehicle->capabilityBits();
+    if (_liveAutopilotCapabilitiesKnown || _vehicle->capabilitiesKnown()) {
+        const uint64_t caps =
+            _liveAutopilotCapabilitiesKnown ? _liveAutopilotCapabilityBits : _vehicle->capabilityBits();
         QStringList capNames;
         if (caps & MAV_PROTOCOL_CAPABILITY_MAVLINK2) {
             capNames << QStringLiteral("MAVLink 2");
+        }
+        if (caps & MAV_PROTOCOL_CAPABILITY_PARAM_ENCODE_C_CAST) {
+            capNames << QStringLiteral("PARAM_ENCODE_C_CAST");
+        }
+        if (caps & MAV_PROTOCOL_CAPABILITY_PARAM_ENCODE_BYTEWISE) {
+            capNames << QStringLiteral("PARAM_ENCODE_BYTEWISE");
         }
         if (caps & MAV_PROTOCOL_CAPABILITY_PARAM_FLOAT) {
             capNames << QStringLiteral("PARAM_FLOAT");
@@ -487,8 +546,26 @@ void VEGACapabilityModel::_evaluate()
         if (caps & MAV_PROTOCOL_CAPABILITY_MISSION_INT) {
             capNames << QStringLiteral("MISSION_INT");
         }
+        if (caps & MAV_PROTOCOL_CAPABILITY_MISSION_FLOAT) {
+            capNames << QStringLiteral("MISSION_FLOAT");
+        }
         if (caps & MAV_PROTOCOL_CAPABILITY_SET_ATTITUDE_TARGET) {
             capNames << QStringLiteral("SET_ATTITUDE_TARGET");
+        }
+        if (caps & MAV_PROTOCOL_CAPABILITY_FLIGHT_TERMINATION) {
+            capNames << QStringLiteral("FLIGHT_TERMINATION");
+        }
+        if (caps & MAV_PROTOCOL_CAPABILITY_COMPASS_CALIBRATION) {
+            capNames << QStringLiteral("COMPASS_CALIBRATION");
+        }
+        if (caps & MAV_PROTOCOL_CAPABILITY_MISSION_FENCE) {
+            capNames << QStringLiteral("MISSION_FENCE");
+        }
+        if (caps & MAV_PROTOCOL_CAPABILITY_MISSION_RALLY) {
+            capNames << QStringLiteral("MISSION_RALLY");
+        }
+        if (caps & MAV_PROTOCOL_CAPABILITY_FTP) {
+            capNames << QStringLiteral("FTP");
         }
         _mavlinkCapabilitiesSummary = capNames.isEmpty() ? tr("None advertised") : capNames.join(QStringLiteral(", "));
     } else {
@@ -511,11 +588,16 @@ void VEGACapabilityModel::_evaluate()
         _parametersVolatile = true;
     }
 
+    _storSeq = qMax(0, _readWatchedParamInt(QStringLiteral("STOR_SEQ"), 0));
+    _brdRotValue = qMax(0, _readWatchedParamInt(QStringLiteral("BRD_ROT"), 0));
+    _brdRotLabel = boardOrientationToString(_brdRotValue);
+
     if (paramsReady) {
         _parametersState = CapabilityState::Available;
-        _parametersDetail = _parametersVolatile
-                                ? tr("%1 parameters loaded (RAM-only, resets on reboot)").arg(_parameterCount)
-                                : tr("%1 parameters loaded").arg(_parameterCount);
+        _parametersDetail =
+            _parametersVolatile
+                ? tr("%1 parameters loaded (RAM-only / storage fallback, resets on reboot)").arg(_parameterCount)
+                : tr("%1 parameters loaded (A/B NOR flash active, seq %2)").arg(_parameterCount).arg(_storSeq);
     } else if (paramMgr && paramMgr->parameterDownloadSkipped()) {
         _parametersState = CapabilityState::Unknown;
         _parametersDetail = tr("Parameter download skipped while vehicle reported armed");
@@ -560,7 +642,9 @@ void VEGACapabilityModel::_evaluate()
 
         _frameParamState = CapabilityState::Available;
         _frameOperationalState = CapabilityState::NotYetVerified;
-        _frameDetail = tr("Parameter-level RAM configuration confirmed; not operational flight/mixer capability");
+        _frameDetail = _parametersVolatile
+                           ? tr("Parameter-level RAM configuration confirmed; save/flash storage inactive")
+                           : tr("Frame & orientation loaded in RAM; save to flash and reboot if changed");
     } else {
         _frameParamState = CapabilityState::Unknown;
         _frameOperationalState = CapabilityState::Unknown;
@@ -671,14 +755,22 @@ void VEGACapabilityModel::_evaluate()
 
     // 5. Power / Battery Telemetry (SYS_STATUS primary, BATTERY_STATUS fallback)
     _connectPrimaryBattery();
+    const int battPresMv = qMax(0, _readWatchedParamInt(QStringLiteral("BATT_PRES_MV"), 500));
+    const double battPresV = static_cast<double>(battPresMv) / 1000.0;
+    const bool sysStatusVoltageValid = _sysStatusReceived && (_lastSysStatusVoltageMv != UINT16_MAX) &&
+                                       (_lastSysStatusVoltageMv > 0U) &&
+                                       (static_cast<int>(_lastSysStatusVoltageMv) >= battPresMv);
+    const double sysStatusVoltageV =
+        sysStatusVoltageValid ? (static_cast<double>(_lastSysStatusVoltageMv) / 1000.0) : 0.0;
+
     _batteryVoltageKnown = false;
     _batteryVoltageV = 0.0;
     _batteryCurrentKnown = _sysStatusCurrentKnown;
     _batteryPercentKnown = _sysStatusPercentKnown;
 
-    if (_sysStatusVoltageValid) {
+    if (sysStatusVoltageValid) {
         _batteryVoltageKnown = true;
-        _batteryVoltageV = _sysStatusVoltageV;
+        _batteryVoltageV = sysStatusVoltageV;
     }
 
     if (_watchedBattery) {
@@ -686,7 +778,7 @@ void VEGACapabilityModel::_evaluate()
         const double c = _watchedBattery->current() ? _watchedBattery->current()->rawValue().toDouble() : qQNaN();
         const double pct =
             _watchedBattery->percentRemaining() ? _watchedBattery->percentRemaining()->rawValue().toDouble() : qQNaN();
-        if (!_batteryVoltageKnown && qIsFinite(v) && (v >= 0.5)) {
+        if (!_batteryVoltageKnown && qIsFinite(v) && (v > 0.0) && (v >= battPresV)) {
             _batteryVoltageKnown = true;
             _batteryVoltageV = v;
         }
@@ -728,9 +820,8 @@ void VEGACapabilityModel::_evaluate()
     const int rcBaud = _readWatchedParamInt(QStringLiteral("RC_BAUD"));
     const int rcEnable = _readWatchedParamInt(QStringLiteral("RC_ENABLE"));
     if ((rcUart >= 0) && (rcBaud > 0) && (rcEnable >= 0)) {
-        _rcTelemetryPortDetail = rcEnable
-            ? tr("MAVLink telemetry enabled on UART%1 at %2 baud").arg(rcUart).arg(rcBaud)
-            : tr("Secondary MAVLink telemetry disabled on UART%1").arg(rcUart);
+        _rcTelemetryPortDetail = rcEnable ? tr("MAVLink telemetry enabled on UART%1 at %2 baud").arg(rcUart).arg(rcBaud)
+                                          : tr("Secondary MAVLink telemetry disabled on UART%1").arg(rcUart);
     } else {
         _rcTelemetryPortDetail = tr("Awaiting RC_UART, RC_BAUD, and RC_ENABLE parameters (secondary MAVLink port)");
     }
@@ -740,7 +831,7 @@ void VEGACapabilityModel::_evaluate()
     if (_vehicle->firmwarePlugin() &&
         _vehicle->firmwarePlugin()->isCapable(_vehicle, FirmwarePlugin::SetFlightModeCapability)) {
         _flightModesState = CapabilityState::Supported;
-        _flightModesDetail = tr("Flight mode selection supported");
+        _flightModesDetail = tr("MAV_CMD_DO_SET_MODE (176) and RC MODE_SLOT1..6 supported");
     } else {
         _flightModesState = CapabilityState::Unsupported;
         _flightModesDetail = tr("Operational flight modes and MAV_CMD_DO_SET_MODE are unsupported by current firmware");
@@ -750,29 +841,34 @@ void VEGACapabilityModel::_evaluate()
     if (haveSysStatus && (presentBits & MAV_SYS_STATUS_SENSOR_MOTOR_OUTPUTS)) {
         _motorOutputState = CapabilityState::Available;
         const bool motorOutputsEnabled = (enabledBits & MAV_SYS_STATUS_SENSOR_MOTOR_OUTPUTS) != 0U;
-        _motorOutputDetail = motorOutputsEnabled
-                                 ? tr("ESC signal is on. Keep propellers off.")
-                                 : tr("PWM output path available; MOTOR_ENABLE is currently disabled");
+        _motorOutputDetail = motorOutputsEnabled ? tr("ESC signal is on. Keep propellers off.")
+                                                 : tr("PWM output path available; MOTOR_ENABLE is currently disabled");
     } else {
         _motorOutputState = CapabilityState::Unsupported;
         _motorOutputDetail = tr("PWM output path not advertised by the connected firmware");
     }
 
     // 9. Safety / Arming & System Health
+    _prearmCheckBlocked = haveSysStatus && ((enabledBits & MAV_SYS_STATUS_PREARM_CHECK) != 0U) &&
+                          ((unhealthyBits & MAV_SYS_STATUS_PREARM_CHECK) != 0U);
+    const bool flightUnlocked = _readWatchedParamInt(QStringLiteral("FLIGHT_UNLOCK"), 0) != 0;
+    const bool motorsEnabled = _readWatchedParamInt(QStringLiteral("MOTOR_ENABLE"), 0) != 0;
     const FirmwarePlugin* const firmwarePlugin = _vehicle->firmwarePlugin();
     if (firmwarePlugin && firmwarePlugin->supportsArming(_vehicle)) {
-        if (_vehicle->readyToFlyAvailable() && _vehicle->readyToFly()) {
+        if (flightUnlocked && motorsEnabled && !_prearmCheckBlocked) {
             _armingState = CapabilityState::Available;
-            _armingDetail = tr("Pre-arm checks passing");
+            _armingDetail = tr("Pre-arm checks passing and arming unlocked");
+        } else if (!flightUnlocked || !motorsEnabled) {
+            _armingState = CapabilityState::Supported;
+            _armingDetail =
+                tr("Arming supported; enable MOTOR_ENABLE = 1 and FLIGHT_UNLOCK = 1 on Motors / Flight Ops when safe");
         } else {
             _armingState = CapabilityState::Supported;
-            _armingDetail = _vehicle->readyToFlyAvailable()
-                                ? tr("Arming is supported; resolve the reported pre-arm checks before arming")
-                                : tr("Arming is supported; waiting for the firmware pre-arm check status");
+            _armingDetail = tr("Arming is supported; resolve reported PREARM_MSK checks before arming");
         }
     } else {
         _armingState = CapabilityState::Unsupported;
-        _armingDetail = tr("Arming is disabled in this bench build");
+        _armingDetail = tr("Arming and ESC outputs are locked off in this bench build (RAM-only firmware).");
     }
 
     const QString hbStatusLabel =
@@ -800,24 +896,39 @@ void VEGACapabilityModel::_evaluate()
         _sysHealthDetail = tr("HEARTBEAT reports %1; awaiting SYS_HLTH metric").arg(hbStatusLabel);
     }
 
-    // 10. Mission Support
-    if (!_vehicle->capabilitiesKnown()) {
+    // 10. Mission, Geofence & Flight Termination Support
+    if (!_vehicle->capabilitiesKnown() && !_liveAutopilotCapabilitiesKnown) {
         _missionState = CapabilityState::Unknown;
         _missionDetail = tr("Awaiting AUTOPILOT_VERSION capability bits");
-    } else if (_vehicle->capabilityBits() &
-               (MAV_PROTOCOL_CAPABILITY_MISSION_INT | MAV_PROTOCOL_CAPABILITY_MISSION_FLOAT)) {
-        _missionState = CapabilityState::Supported;
-        _missionDetail = tr("Mission transfer is available in RAM. Flight execution is disabled.");
+        _missionFenceSupported = false;
+        _flightTerminationSupported = false;
     } else {
-        _missionState = CapabilityState::Unsupported;
-        _missionDetail = tr("Mission transfer is unavailable.");
+        const uint64_t capsBits =
+            _liveAutopilotCapabilitiesKnown ? _liveAutopilotCapabilityBits : _vehicle->capabilityBits();
+        _missionFenceSupported = (capsBits & MAV_PROTOCOL_CAPABILITY_MISSION_FENCE) != 0ULL;
+        _flightTerminationSupported = (capsBits & MAV_PROTOCOL_CAPABILITY_FLIGHT_TERMINATION) != 0ULL;
+        if (capsBits & (MAV_PROTOCOL_CAPABILITY_MISSION_INT | MAV_PROTOCOL_CAPABILITY_MISSION_FLOAT)) {
+            _missionState = CapabilityState::Supported;
+            _missionDetail = _missionFenceSupported
+                                 ? tr("Mission transfer and circular geofence (FENCE_*) supported.")
+                                 : tr("Mission transfer is available in RAM. Flight execution is disabled.");
+        } else {
+            _missionState = CapabilityState::Unsupported;
+            _missionDetail = tr("Mission transfer is unavailable.");
+        }
     }
 
     // 11. Tuning
-    _tuningState = CapabilityState::Unsupported;
-    _tuningDetail = tr("Flight-control PID and rate tuning parameters are not exposed by current firmware");
+    const bool pidSupported = _readWatchedParamInt(QStringLiteral("PID_SUPPORTED"), 0) != 0;
+    if (pidSupported) {
+        _tuningState = CapabilityState::Available;
+        _tuningDetail = tr("Rate PID, angle outer loop, and filter tuning active (PID_SUPPORTED = 1)");
+    } else {
+        _tuningState = CapabilityState::Unsupported;
+        _tuningDetail = tr("Flight-control PID and rate tuning parameters are not exposed by current firmware");
+    }
 
-    if (oldTuple != prevSnapshot) {
+    if (currentValues != prevSnapshot) {
         emit capabilitiesChanged();
     }
 }

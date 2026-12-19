@@ -1,8 +1,10 @@
 #pragma once
 
 #include <cmath>
+#include <deque>
 
 #include <QtCore/QElapsedTimer>
+#include <QtCore/QHash>
 #include <QtCore/QLoggingCategory>
 #include <QtCore/QObject>
 #include <QtCore/QPointer>
@@ -37,6 +39,13 @@ class VEGATelemetryModel : public QObject
     Q_PROPERTY(bool linkActive READ linkActive NOTIFY telemetryChanged)
     Q_PROPERTY(bool telemetryStale READ telemetryStale NOTIFY telemetryChanged)
     Q_PROPERTY(qint64 telemetryAgeMs READ telemetryAgeMs NOTIFY telemetryChanged)
+    Q_PROPERTY(qint64 lastHeartbeatAgeMs READ lastHeartbeatAgeMs NOTIFY telemetryChanged)
+    Q_PROPERTY(double heartbeatIntervalMs READ heartbeatIntervalMs NOTIFY telemetryChanged)
+    Q_PROPERTY(double heartbeatJitterMs READ heartbeatJitterMs NOTIFY telemetryChanged)
+    Q_PROPERTY(double rxRateHz READ rxRateHz NOTIFY telemetryChanged)
+    Q_PROPERTY(quint64 hostRxCount READ hostRxCount NOTIFY telemetryChanged)
+    Q_PROPERTY(quint64 hostLossCount READ hostLossCount NOTIFY telemetryChanged)
+    Q_PROPERTY(double hostLossPercent READ hostLossPercent NOTIFY telemetryChanged)
     Q_PROPERTY(bool armed READ armed NOTIFY telemetryChanged)
     Q_PROPERTY(int baseMode READ baseMode NOTIFY telemetryChanged)
     Q_PROPERTY(quint32 customMode READ customMode NOTIFY telemetryChanged)
@@ -47,6 +56,10 @@ class VEGATelemetryModel : public QObject
     Q_PROPERTY(double cpuLoadPct READ cpuLoadPct NOTIFY telemetryChanged)
     Q_PROPERTY(double commDropRatePct READ commDropRatePct NOTIFY telemetryChanged)
     Q_PROPERTY(int commErrors READ commErrors NOTIFY telemetryChanged)
+    Q_PROPERTY(int sysErrorsCount1 READ sysErrorsCount1 NOTIFY telemetryChanged)
+    Q_PROPERTY(int sysErrorsCount2 READ sysErrorsCount2 NOTIFY telemetryChanged)
+    Q_PROPERTY(int sysErrorsCount3 READ sysErrorsCount3 NOTIFY telemetryChanged)
+    Q_PROPERTY(int sysErrorsCount4 READ sysErrorsCount4 NOTIFY telemetryChanged)
 
     // Attitude (VehicleFactGroup + ATTITUDE 30 rates)
     Q_PROPERTY(bool attitudeValid READ attitudeValid NOTIFY telemetryChanged)
@@ -56,6 +69,10 @@ class VEGATelemetryModel : public QObject
     Q_PROPERTY(double rollRateDegS READ rollRateDegS NOTIFY telemetryChanged)
     Q_PROPERTY(double pitchRateDegS READ pitchRateDegS NOTIFY telemetryChanged)
     Q_PROPERTY(double yawRateDegS READ yawRateDegS NOTIFY telemetryChanged)
+    Q_PROPERTY(bool attitudeTargetValid READ attitudeTargetValid NOTIFY telemetryChanged)
+    Q_PROPERTY(double rateSetpointRollDegS READ rateSetpointRollDegS NOTIFY telemetryChanged)
+    Q_PROPERTY(double rateSetpointPitchDegS READ rateSetpointPitchDegS NOTIFY telemetryChanged)
+    Q_PROPERTY(double rateSetpointYawDegS READ rateSetpointYawDegS NOTIFY telemetryChanged)
 
     // IMU (HIGHRES_IMU 105 + SCALED_IMU 26)
     Q_PROPERTY(bool imuTelemetryValid READ imuTelemetryValid NOTIFY telemetryChanged)
@@ -106,6 +123,14 @@ class VEGATelemetryModel : public QObject
     Q_PROPERTY(PowerHealthState powerHealthState READ powerHealthState NOTIFY telemetryChanged)
     Q_PROPERTY(QString powerHealthLabel READ powerHealthLabel NOTIFY telemetryChanged)
     Q_PROPERTY(QString powerHealthDetail READ powerHealthDetail NOTIFY telemetryChanged)
+    Q_PROPERTY(double powerPresentMinV READ powerPresentMinV NOTIFY telemetryChanged)
+    Q_PROPERTY(double powerWarnLowV READ powerWarnLowV NOTIFY telemetryChanged)
+    Q_PROPERTY(double powerCritLowV READ powerCritLowV NOTIFY telemetryChanged)
+    Q_PROPERTY(double powerWarnHighV READ powerWarnHighV NOTIFY telemetryChanged)
+    Q_PROPERTY(double powerCritHighV READ powerCritHighV NOTIFY telemetryChanged)
+    Q_PROPERTY(double powerMaxRippleMv READ powerMaxRippleMv NOTIFY telemetryChanged)
+    Q_PROPERTY(int powerAdcFullScaleMv READ powerAdcFullScaleMv NOTIFY telemetryChanged)
+    Q_PROPERTY(int powerMaxDeltaMv READ powerMaxDeltaMv NOTIFY telemetryChanged)
 
     // RC & Servo (RC_CHANNELS 65 + SERVO_OUTPUT_RAW 36)
     Q_PROPERTY(bool rcTelemetryValid READ rcTelemetryValid NOTIFY telemetryChanged)
@@ -144,6 +169,16 @@ class VEGATelemetryModel : public QObject
     Q_PROPERTY(double taskMavRxUs READ taskMavRxUs NOTIFY telemetryChanged)
     Q_PROPERTY(bool taskMavTxValid READ taskMavTxValid NOTIFY telemetryChanged)
     Q_PROPERTY(double taskMavTxUs READ taskMavTxUs NOTIFY telemetryChanged)
+    Q_PROPERTY(bool prearmMaskValid READ prearmMaskValid NOTIFY telemetryChanged)
+    Q_PROPERTY(quint32 prearmMask READ prearmMask NOTIFY telemetryChanged)
+    Q_PROPERTY(QVariantList prearmBlockers READ prearmBlockers NOTIFY telemetryChanged)
+    Q_PROPERTY(bool prearmStorageFallback READ prearmStorageFallback NOTIFY telemetryChanged)
+    Q_PROPERTY(bool prearmRebootRequired READ prearmRebootRequired NOTIFY telemetryChanged)
+    Q_PROPERTY(bool sdStatusValid READ sdStatusValid NOTIFY telemetryChanged)
+    Q_PROPERTY(int sdStatus READ sdStatus NOTIFY telemetryChanged)
+    Q_PROPERTY(QString sdStatusLabel READ sdStatusLabel NOTIFY telemetryChanged)
+    Q_PROPERTY(bool storSeqValid READ storSeqValid NOTIFY telemetryChanged)
+    Q_PROPERTY(int storSeq READ storSeq NOTIFY telemetryChanged)
 
     // STATUSTEXT (253) bounded event ring (newest-first, max 12 entries)
     Q_PROPERTY(QVariantList healthLog READ healthLog NOTIFY healthLogChanged)
@@ -197,6 +232,20 @@ public:
         return _lastTelemetryTimer.isValid() ? _lastTelemetryTimer.elapsed() : -1;
     }
 
+    [[nodiscard]] qint64 lastHeartbeatAgeMs() const { return _lastHeartbeatAgeMs; }
+
+    [[nodiscard]] double heartbeatIntervalMs() const { return _heartbeatIntervalMs; }
+
+    [[nodiscard]] double heartbeatJitterMs() const { return _heartbeatJitterMs; }
+
+    [[nodiscard]] double rxRateHz() const { return _rxRateHz; }
+
+    [[nodiscard]] quint64 hostRxCount() const { return _hostRxCount; }
+
+    [[nodiscard]] quint64 hostLossCount() const { return _hostLossCount; }
+
+    [[nodiscard]] double hostLossPercent() const { return _hostLossPercent; }
+
     [[nodiscard]] bool armed() const { return _armed; }
 
     [[nodiscard]] int baseMode() const { return _baseMode; }
@@ -217,6 +266,14 @@ public:
 
     [[nodiscard]] int commErrors() const { return _commErrors; }
 
+    [[nodiscard]] int sysErrorsCount1() const { return _sysErrorsCount1; }
+
+    [[nodiscard]] int sysErrorsCount2() const { return _sysErrorsCount2; }
+
+    [[nodiscard]] int sysErrorsCount3() const { return _sysErrorsCount3; }
+
+    [[nodiscard]] int sysErrorsCount4() const { return _sysErrorsCount4; }
+
     [[nodiscard]] bool attitudeValid() const { return _attitudeValid; }
 
     [[nodiscard]] double rollDeg() const { return _rollDeg; }
@@ -230,6 +287,14 @@ public:
     [[nodiscard]] double pitchRateDegS() const { return _pitchRateDegS; }
 
     [[nodiscard]] double yawRateDegS() const { return _yawRateDegS; }
+
+    [[nodiscard]] bool attitudeTargetValid() const { return _attitudeTargetValid; }
+
+    [[nodiscard]] double rateSetpointRollDegS() const { return _rateSetpointRollDegS; }
+
+    [[nodiscard]] double rateSetpointPitchDegS() const { return _rateSetpointPitchDegS; }
+
+    [[nodiscard]] double rateSetpointYawDegS() const { return _rateSetpointYawDegS; }
 
     [[nodiscard]] bool imuTelemetryValid() const { return _imuTelemetryValid; }
 
@@ -321,6 +386,22 @@ public:
 
     [[nodiscard]] QString powerHealthDetail() const { return _powerHealthDetail; }
 
+    [[nodiscard]] double powerPresentMinV() const { return _powerPresentMinV; }
+
+    [[nodiscard]] double powerWarnLowV() const { return _powerWarnLowV; }
+
+    [[nodiscard]] double powerCritLowV() const { return _powerCritLowV; }
+
+    [[nodiscard]] double powerWarnHighV() const { return _powerWarnHighV; }
+
+    [[nodiscard]] double powerCritHighV() const { return _powerCritHighV; }
+
+    [[nodiscard]] double powerMaxRippleMv() const { return _powerMaxRippleMv; }
+
+    [[nodiscard]] int powerAdcFullScaleMv() const { return _powerAdcFullScaleMv; }
+
+    [[nodiscard]] int powerMaxDeltaMv() const { return _powerMaxDeltaMv; }
+
     [[nodiscard]] bool rcTelemetryValid() const { return _rcTelemetryValid; }
 
     [[nodiscard]] QVariantList rcChannels() const { return _rcChannels; }
@@ -389,6 +470,28 @@ public:
 
     [[nodiscard]] double taskMavTxUs() const { return _taskMavTxUs; }
 
+    [[nodiscard]] bool prearmMaskValid() const { return _prearmMaskValid; }
+
+    [[nodiscard]] quint32 prearmMask() const { return _prearmMask; }
+
+    [[nodiscard]] QVariantList prearmBlockers() const { return _prearmBlockers; }
+
+    [[nodiscard]] bool prearmStorageFallback() const { return _prearmMaskValid && ((_prearmMask & 0x0800U) != 0U); }
+
+    [[nodiscard]] bool prearmRebootRequired() const { return _prearmMaskValid && ((_prearmMask & 0x1000U) != 0U); }
+
+    [[nodiscard]] bool sdStatusValid() const { return _sdStatusValid; }
+
+    [[nodiscard]] int sdStatus() const { return _sdStatus; }
+
+    [[nodiscard]] QString sdStatusLabel() const { return _sdStatusLabel; }
+
+    [[nodiscard]] bool storSeqValid() const { return _storSeqValid; }
+
+    [[nodiscard]] int storSeq() const { return _storSeq; }
+
+    Q_INVOKABLE static QVariantList decodePrearmMask(quint32 mask);
+
     [[nodiscard]] QVariantList healthLog() const { return _healthLog; }
 
     [[nodiscard]] int healthLogCount() const { return static_cast<int>(_healthLog.size()); }
@@ -417,6 +520,7 @@ signals:
     void commandHistoryChanged();
     void missionStatusChanged();
     void tlogSettingsChanged();
+    void rateSampleArrived();
 
 private slots:
     void _onMavlinkMessageReceived(const mavlink_message_t& message);
@@ -424,6 +528,9 @@ private slots:
     void _onAttitudeFactChanged();
     void _onBatteriesChanged();
     void _onFallbackBatteryChanged();
+    void _onPowerParametersReadyChanged(bool ready);
+    void _onPowerFactAdded(int componentId, Fact* fact);
+    void _onPowerParamUpdated(const QVariant& value);
     void _onVehicleModeOrArmChanged();
     void _onMavCommandResult(quint32 vehicleId, int targetComponent, int command, int ackResult, int failureCode);
     void _onMissionItemsAvailable(bool removeAllRequested);
@@ -433,12 +540,18 @@ private slots:
 
 private:
     void _connectVehicleSignals();
+    void _connectPowerParameters();
+    void _watchPowerParameter(const QString& name);
+    [[nodiscard]] int _confirmedPowerSetting(const QString& name, int fallback) const;
+    void _applyConfirmedPowerSettings();
     void _connectPrimaryBatteryFallback();
     void _resetLiveTelemetry();
+    bool _clearCachedStreams();
     void _updateLinkActiveState();
     bool _handleHeartbeat(const mavlink_message_t& message);
     bool _handleSysStatus(const mavlink_message_t& message);
     bool _handleAttitude(const mavlink_message_t& message);
+    bool _handleAttitudeTarget(const mavlink_message_t& message);
     bool _handleHighresImu(const mavlink_message_t& message);
     bool _handleScaledImu(const mavlink_message_t& message);
     bool _handleGpsRawInt(const mavlink_message_t& message);
@@ -446,8 +559,12 @@ private:
     bool _handleRcChannels(const mavlink_message_t& message);
     bool _handleServoOutputRaw(const mavlink_message_t& message);
     bool _handleNamedValueFloat(const mavlink_message_t& message);
+    bool _handleNamedValueInt(const mavlink_message_t& message);
+    bool _applyNamedMetric(const QString& name, double val, qint32 intVal, bool isInt);
     bool _handleVfrHud(const mavlink_message_t& message);
     void _handleStatusText(const mavlink_message_t& message);
+    void _trackIncomingMavlinkStats(const mavlink_message_t& message, bool& changed);
+    void _pruneRxRateWindow(qint64 nowMs);
     void _markTelemetryFresh();
     void _appendCommandHistory(int command, const QString& resultLabel, const QString& detail, bool isError);
     bool _syncBatteryFromSources();
@@ -456,12 +573,30 @@ private:
 
     QPointer<Vehicle> _vehicle;
     QPointer<BatteryFactGroup> _fallbackBattery;
+    QHash<QString, int> _confirmedPowerParams;
 
     bool _linkActive = false;
     bool _telemetryStale = false;
     int _staleTimeoutMs = DEFAULT_STALE_TIMEOUT_MS;
     QElapsedTimer _lastTelemetryTimer;
+    QElapsedTimer _rxClock;
+    QElapsedTimer _statsEmitTimer;
+    QElapsedTimer _lastHeartbeatTimer;
     QTimer _staleWatchdogTimer;
+
+    bool _rxSeqInitialized = false;
+    uint8_t _lastRxSeq = 0;
+    quint64 _hostRxCount = 0;
+    quint64 _hostLossCount = 0;
+    double _hostLossPercent = 0.0;
+    std::deque<qint64> _rxSampleTimestampsMs;
+    double _rxRateHz = 0.0;
+    qint64 _lastHeartbeatAgeMs = -1;
+    qint64 _prevHeartbeatClockMs = -1;
+    double _prevHeartbeatIntervalMs = -1.0;
+    double _heartbeatIntervalMs = 0.0;
+    double _heartbeatJitterMs = 0.0;
+    int _heartbeatJitterSamples = 0;
 
     bool _armed = false;
     int _baseMode = 0;
@@ -475,7 +610,12 @@ private:
     double _cpuLoadPct = 0.0;
     double _commDropRatePct = 0.0;
     int _commErrors = 0;
+    int _sysErrorsCount1 = 0;
+    int _sysErrorsCount2 = 0;
+    int _sysErrorsCount3 = 0;
+    int _sysErrorsCount4 = 0;
 
+    uint16_t _lastSysStatusVoltageMv = UINT16_MAX;
     bool _sysStatusVoltageValid = false;
     double _sysStatusVoltageV = 0.0;
     bool _sysStatusCurrentKnown = false;
@@ -491,6 +631,10 @@ private:
     double _rollRateDegS = 0.0;
     double _pitchRateDegS = 0.0;
     double _yawRateDegS = 0.0;
+    bool _attitudeTargetValid = false;
+    double _rateSetpointRollDegS = 0.0;
+    double _rateSetpointPitchDegS = 0.0;
+    double _rateSetpointYawDegS = 0.0;
 
     // IMU
     bool _imuTelemetryValid = false;
@@ -537,6 +681,14 @@ private:
     PowerHealthState _powerHealthState = PowerHealthState::Unknown;
     QString _powerHealthLabel = QStringLiteral("Unknown");
     QString _powerHealthDetail = QStringLiteral("Awaiting SYS_STATUS power telemetry");
+    double _powerPresentMinV = 0.5;
+    double _powerWarnLowV = 10.50;
+    double _powerCritLowV = 9.90;
+    double _powerWarnHighV = 12.75;
+    double _powerCritHighV = 13.05;
+    double _powerMaxRippleMv = 600.0;
+    int _powerAdcFullScaleMv = 13200;
+    int _powerMaxDeltaMv = 400;
 
     // RC & Servo
     QElapsedTimer _rcTimer;
@@ -576,6 +728,14 @@ private:
     double _taskMavRxUs = 0.0;
     bool _taskMavTxValid = false;
     double _taskMavTxUs = 0.0;
+    bool _prearmMaskValid = false;
+    quint32 _prearmMask = 0;
+    QVariantList _prearmBlockers;
+    bool _sdStatusValid = false;
+    int _sdStatus = -1;
+    QString _sdStatusLabel = QStringLiteral("Unsupported");
+    bool _storSeqValid = false;
+    int _storSeq = 0;
 
     QVariantList _healthLog;
     QVariantList _commandHistory;

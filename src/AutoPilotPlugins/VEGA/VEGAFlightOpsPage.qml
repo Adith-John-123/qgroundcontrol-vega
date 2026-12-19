@@ -1,4 +1,7 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Layouts
 
 import QGroundControl
@@ -11,22 +14,59 @@ VEGAPageShell {
     property var activeVehicle: null
     property var capabilities: null
     property var telemetry: null
+    property var parameterController: null
+
+    property bool _chkAreaClear: false
+    property bool _chkAirframeSecured: false
+    property bool _chkKillSwitchReady: false
 
     readonly property bool _hasCaps: capabilities !== null
     readonly property bool _hasTelemetry: telemetry !== null
     readonly property bool _linkLive: _hasTelemetry && telemetry.linkActive && !telemetry.telemetryStale
+    readonly property var _controller: root.parameterController
+                                         ? root.parameterController
+                                         : (root.activeVehicle && root.activeVehicle.autopilotPlugin
+                                                ? root.activeVehicle.autopilotPlugin.parameterController
+                                                : null)
+    readonly property var _unlockEntry: root._controller ? root._controller.entryForName("FLIGHT_UNLOCK") : null
+    readonly property var _motorEnableEntry: root._controller ? root._controller.entryForName("MOTOR_ENABLE") : null
+    readonly property bool _flightUnlocked: root._unlockEntry !== null && root._unlockEntry.presentOnVehicle &&
+                                            root._unlockEntry.confirmedValue !== 0
+    readonly property bool _motorEnabled: root._motorEnableEntry !== null && root._motorEnableEntry.presentOnVehicle &&
+                                          root._motorEnableEntry.confirmedValue !== 0
+    readonly property bool _prearmClear: root._hasTelemetry && root.telemetry.prearmMaskValid &&
+                                         root.telemetry.prearmMask === 0
+    readonly property bool _canNormalArm: root._linkLive && root.telemetry && !root.telemetry.armed &&
+                                          root._prearmClear && root._flightUnlocked && root._motorEnabled
+    readonly property bool _canForceArm: root._linkLive && root.telemetry && !root.telemetry.armed &&
+                                         root._motorEnabled
+    readonly property bool _canAbort: root._linkLive && root._hasCaps && root.capabilities.flightTerminationSupported
+
+    function _statusSeverityColor(sevLabel) {
+        if (sevLabel === "ERROR" || sevLabel === "CRITICAL" || sevLabel === "EMERGENCY") {
+            return VEGATheme.errorText
+        }
+        if (sevLabel === "WARNING" || sevLabel === "NOTICE") {
+            return VEGATheme.warningText
+        }
+        return VEGATheme.textSecondary
+    }
 
     VEGAPageHeader {
         Layout.fillWidth: true
         title: qsTr("Flight Operations & Telemetry Dashboard")
-        description: qsTr("Live flight telemetry, command and mode capability, mission transfer, and telemetry logging status.")
+        description: qsTr("Preflight verification, MAVLink arming/termination, flight commands, mission RAM sync, and STATUSTEXT feed.")
     }
 
     VEGAPhaseNoticeBanner {
         objectName: "vegaFlightOps_safetyBanner"
         Layout.fillWidth: true
-        title: qsTr("Bench testing only")
-        message: qsTr("Keep actuators disconnected. You can inspect telemetry and transfer missions in RAM. Arming, flight commands and motor tests are disabled.")
+        title: root._canNormalArm
+                   ? qsTr("Pre-arm checks passing — Flight Ops unlocked")
+                   : qsTr("Flight Arming Safety Interlocks Active")
+        message: root._canNormalArm
+                     ? qsTr("FLIGHT_UNLOCK=1, MOTOR_ENABLE=1, and PREARM_MSK=0x0000. Standard Arm, Takeoff, Loiter, Land, RTL, and Abort (185) are ready.")
+                     : qsTr("Normal Arm (400) stays disabled until PREARM_MSK == 0x0000, FLIGHT_UNLOCK = 1, and MOTOR_ENABLE = 1. Use Force Arm (21196) only with propellers removed or emergency bench verification.")
     }
 
     // 1. Live Flight Telemetry Dashboard
@@ -242,17 +282,24 @@ VEGAPageShell {
 
         VEGAKeyValueRow {
             objectName: "vegaFlightOps_commStatsRow"
-            label: qsTr("Communication Status")
+            label: qsTr("Communication & Link Integrity")
             value: {
-                if (!root._hasTelemetry || !root.telemetry.sysStatusValid) {
+                if (!root._hasTelemetry || !root.telemetry.linkActive) {
                     return qsTr("Unavailable")
                 }
-                return qsTr("Errors %1 · Drop %2 % · CPU %3 %")
+                const hostSummary = qsTr("Host %1 Hz · Loss %2% (%3)")
+                                        .arg(root.telemetry.rxRateHz.toFixed(1))
+                                        .arg(root.telemetry.hostLossPercent.toFixed(1))
+                                        .arg(root.telemetry.hostLossCount)
+                if (!root.telemetry.sysStatusValid) {
+                    return hostSummary
+                }
+                return qsTr("%1 · FW Err %2 · CPU %3%")
+                    .arg(hostSummary)
                     .arg(root.telemetry.commErrors)
-                    .arg(root.telemetry.commDropRatePct.toFixed(2))
                     .arg(root.telemetry.cpuLoadPct.toFixed(1))
             }
-            detail: qsTr("Firmware-reported SYS_STATUS counters; telemetry interruptions are also tracked by the freshness watchdog")
+            detail: qsTr("Combines host MAVLink seq-gap loss tracking with firmware SYS_STATUS counters")
             showDivider: true
         }
 
@@ -266,12 +313,82 @@ VEGAPageShell {
         }
     }
 
-    // 3. Flight Operations Gating & Protocol Probes
+    // 3. Interactive Preflight Checklist
+    VEGACard {
+        objectName: "vegaFlightOps_preflightCard"
+        Layout.fillWidth: true
+        title: qsTr("Preflight Checklist")
+        subtitle: qsTr("Live hardware readiness combined with operator safety sign-off")
+
+        VEGAKeyValueRow {
+            label: qsTr("Telemetry & Sensors (IMU / Baro)")
+            value: (root._linkLive && root.telemetry.imuTelemetryValid && root.telemetry.baroTelemetryValid)
+                       ? qsTr("Passing")
+                       : qsTr("Pending / Unhealthy")
+            valueColor: (root._linkLive && root.telemetry.imuTelemetryValid && root.telemetry.baroTelemetryValid)
+                            ? VEGATheme.accent
+                            : VEGATheme.warningText
+            showDivider: true
+        }
+
+        VEGAKeyValueRow {
+            label: qsTr("Pre-Arm Mask (PREARM_MSK)")
+            value: (root._linkLive && root.telemetry.prearmMaskValid)
+                       ? (root.telemetry.prearmMask === 0
+                              ? qsTr("0x0000 · Clear")
+                              : qsTr("0x%1 · %2 blocker(s)")
+                                    .arg(root.telemetry.prearmMask.toString(16).toUpperCase().padStart(4, "0"))
+                                    .arg(root.telemetry.prearmBlockers.length))
+                       : qsTr("Unavailable")
+            valueColor: root._prearmClear ? VEGATheme.accent : VEGATheme.warningText
+            showDivider: true
+        }
+
+        VEGAKeyValueRow {
+            label: qsTr("Arming Interlocks (MOTOR_ENABLE / FLIGHT_UNLOCK)")
+            value: qsTr("MOTOR_ENABLE=%1 · FLIGHT_UNLOCK=%2")
+                       .arg(root._motorEnabled ? 1 : 0)
+                       .arg(root._flightUnlocked ? 1 : 0)
+            valueColor: (root._motorEnabled && root._flightUnlocked) ? VEGATheme.accent : VEGATheme.warningText
+            showDivider: true
+        }
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: VEGATheme.rowSpacing * 1.4
+
+            QGCCheckBox {
+                objectName: "vegaFlightOps_chkArea"
+                Layout.fillWidth: true
+                text: qsTr("Flight perimeter clear and wind/weather within safe operating envelope")
+                checked: root._chkAreaClear
+                onClicked: root._chkAreaClear = checked
+            }
+
+            QGCCheckBox {
+                objectName: "vegaFlightOps_chkFrame"
+                Layout.fillWidth: true
+                text: qsTr("Propellers, fasteners, battery strap, and GPS mast inspected and secure")
+                checked: root._chkAirframeSecured
+                onClicked: root._chkAirframeSecured = checked
+            }
+
+            QGCCheckBox {
+                objectName: "vegaFlightOps_chkAbort"
+                Layout.fillWidth: true
+                text: qsTr("RC kill/mode switch and Abort (185) recovery plan verified")
+                checked: root._chkKillSwitchReady
+                onClicked: root._chkKillSwitchReady = checked
+            }
+        }
+    }
+
+    // 4. Arming, Flight Operations & Abort Controls
     VEGACard {
         objectName: "vegaFlightOps_commandsCard"
         Layout.fillWidth: true
-        title: qsTr("Flight Operations & Protocol Probes")
-        subtitle: qsTr("Disarm and telemetry queries remain available on a live link.")
+        title: qsTr("Arming, Flight Commands & Emergency Termination")
+        subtitle: qsTr("Standard Arm requires PREARM_MSK == 0; Abort (185) requires FLIGHT_TERMINATION (2048)")
 
         Flow {
             Layout.fillWidth: true
@@ -279,33 +396,83 @@ VEGAPageShell {
 
             QGCButton {
                 objectName: "vegaFlightOps_btnArm"
-                text: qsTr("Arm")
-                enabled: false
+                text: qsTr("Arm Vehicle")
+                primary: root._canNormalArm
+                enabled: root._canNormalArm
+                onClicked: {
+                    if (root.activeVehicle) {
+                        root.activeVehicle.sendMavCommand(root.activeVehicle.defaultComponentId(), 400, true, 1.0, 0.0)
+                    }
+                }
+            }
+
+            QGCButton {
+                objectName: "vegaFlightOps_btnForceArm"
+                text: qsTr("Force Arm (21196)")
+                enabled: root._canForceArm
+                onClicked: forceArmDialog.open()
             }
 
             QGCButton {
                 objectName: "vegaFlightOps_btnDisarm"
                 text: qsTr("Disarm")
                 enabled: root._linkLive && root.telemetry.armed
-                onClicked: root.telemetry.probeCommand(400, 0.0)
+                onClicked: {
+                    if (root.activeVehicle) {
+                        root.activeVehicle.sendMavCommand(root.activeVehicle.defaultComponentId(), 400, true, 0.0, 0.0)
+                    }
+                }
             }
 
             QGCButton {
                 objectName: "vegaFlightOps_btnTakeoff"
                 text: qsTr("Takeoff")
-                enabled: false
+                enabled: root._linkLive && root.telemetry.armed && root.telemetry.baroTelemetryValid
+                onClicked: {
+                    if (root.activeVehicle) {
+                        root.activeVehicle.guidedModeTakeoff(2.5)
+                    }
+                }
+            }
+
+            QGCButton {
+                objectName: "vegaFlightOps_btnHold"
+                text: qsTr("Hold / Loiter")
+                enabled: root._linkLive && root.telemetry.gnssFixValid
+                onClicked: {
+                    if (root.activeVehicle) {
+                        root.activeVehicle.setFlightMode(qsTr("Loiter"))
+                    }
+                }
             }
 
             QGCButton {
                 objectName: "vegaFlightOps_btnLand"
                 text: qsTr("Land")
-                enabled: false
+                enabled: root._linkLive && root.telemetry.armed
+                onClicked: {
+                    if (root.activeVehicle) {
+                        root.activeVehicle.guidedModeLand()
+                    }
+                }
             }
 
             QGCButton {
                 objectName: "vegaFlightOps_btnRtl"
                 text: qsTr("Return Home")
-                enabled: false
+                enabled: root._linkLive && root.telemetry.armed && root.telemetry.gnssFixValid
+                onClicked: {
+                    if (root.activeVehicle) {
+                        root.activeVehicle.guidedModeRTL(false)
+                    }
+                }
+            }
+
+            QGCButton {
+                objectName: "vegaFlightOps_btnAbort"
+                text: qsTr("Abort / Terminate (185)")
+                enabled: root._canAbort
+                onClicked: abortFlightDialog.open()
             }
         }
 
@@ -345,32 +512,163 @@ VEGAPageShell {
                     }
                 }
             }
+
+            QGCButton {
+                objectName: "vegaFlightOps_btnSetHome"
+                text: qsTr("Set Home Here (179)")
+                enabled: root._linkLive && !root.telemetry.armed && root.telemetry.gnssFixValid
+                onClicked: {
+                    if (root.activeVehicle) {
+                        root.activeVehicle.sendMavCommand(root.activeVehicle.defaultComponentId(), 179, true, 1.0)
+                    }
+                }
+            }
         }
     }
 
-    // 4. Mission Compatibility & Flight Logging Status
+    // 5. Mission SRAM Sync & Telemetry Logging
     VEGACard {
         objectName: "vegaFlightOps_missionLogCard"
         Layout.fillWidth: true
-        title: qsTr("Mission Protocol Compatibility & Telemetry Logging")
-        subtitle: qsTr("Mission upload, download, and QGC .tlog recording configuration")
+        title: qsTr("Mission Protocol (RAM Capacity: %1 / 50) & Telemetry Logging")
+                   .arg(root._hasTelemetry ? root.telemetry.missionItemCount : 0)
+        subtitle: qsTr("Download, clear, verify, and set current waypoint in VEGA 50-item SRAM mission buffer")
 
         VEGAKeyValueRow {
             objectName: "vegaFlightOps_missionStatusRow"
             label: qsTr("Vehicle Mission Protocol")
-            value: root._hasTelemetry ? root.telemetry.missionSyncStatus : qsTr("Unavailable")
+            value: root._hasTelemetry
+                       ? qsTr("%1 · %2 / 50 items").arg(root.telemetry.missionSyncStatus).arg(root.telemetry.missionItemCount)
+                       : qsTr("Unavailable")
             detail: root._hasTelemetry && root.telemetry.missionLastError !== ""
                         ? root.telemetry.missionLastError
-                        : qsTr("RAM holds 50 items. Use automatic continuation and set home before sending absolute altitudes.")
+                        : qsTr("RAM holds up to 50 MISSION_INT items (including DO_SET_HOME); cleared on reboot.")
             showDivider: true
+        }
+
+        Flow {
+            Layout.fillWidth: true
+            spacing: VEGATheme.controlGap
+
+            QGCButton {
+                objectName: "vegaFlightOps_btnMissionDownload"
+                text: qsTr("Download Mission")
+                enabled: Boolean(root._linkLive && root.activeVehicle && root.activeVehicle.missionManager &&
+                                 !root.activeVehicle.missionManager.inProgress)
+                onClicked: root.activeVehicle.missionManager.loadFromVehicle()
+            }
+
+            QGCButton {
+                objectName: "vegaFlightOps_btnMissionClear"
+                text: qsTr("Clear Vehicle Mission")
+                enabled: Boolean(root._linkLive && root.activeVehicle && root.activeVehicle.missionManager &&
+                                 !root.activeVehicle.missionManager.inProgress)
+                onClicked: root.activeVehicle.missionManager.removeAll()
+            }
+
+            QGCButton {
+                objectName: "vegaFlightOps_btnMissionSetCurrent"
+                text: qsTr("Set Waypoint #0 Current (41)")
+                enabled: Boolean(root._linkLive && root.activeVehicle && root.telemetry &&
+                                 root.telemetry.missionItemCount > 0)
+                onClicked: root.activeVehicle.setCurrentMissionSequence(0)
+            }
         }
 
         VEGAKeyValueRow {
             objectName: "vegaFlightOps_tlogStatusRow"
             label: qsTr("QGC MAVLink .tlog Recording")
             value: root._hasTelemetry ? root.telemetry.tlogStatusLabel : qsTr("Unavailable")
-            detail: qsTr("Native QGC MAVLinkProtocol records raw VEGA streams; STATUSTEXT diagnostics also captured in Safety log")
+            detail: qsTr("Native QGC MAVLinkProtocol records raw VEGA streams; STATUSTEXT diagnostics also captured below")
             showDivider: false
+        }
+    }
+
+    // 6. Color-Coded STATUSTEXT Feed
+    VEGACard {
+        objectName: "vegaFlightOps_statusFeedCard"
+        Layout.fillWidth: true
+        title: qsTr("Vehicle STATUSTEXT Feed")
+        subtitle: qsTr("Live severity-coded autopilot diagnostic messages")
+
+        QGCLabel {
+            Layout.fillWidth: true
+            visible: !root._hasTelemetry || root.telemetry.healthLogCount === 0
+            text: qsTr("No STATUSTEXT messages received yet.")
+            color: VEGATheme.muted
+            font.pointSize: ScreenTools.smallFontPointSize
+        }
+
+        Repeater {
+            model: root._hasTelemetry ? root.telemetry.healthLog : []
+
+            RowLayout {
+                id: stRow
+                required property var modelData
+                Layout.fillWidth: true
+                spacing: VEGATheme.controlGap
+
+                QGCLabel {
+                    text: "[" + stRow.modelData.severityLabel + "]"
+                    color: root._statusSeverityColor(stRow.modelData.severityLabel)
+                    font.pointSize: ScreenTools.smallFontPointSize
+                    font.bold: true
+                }
+
+                QGCLabel {
+                    text: stRow.modelData.timestamp
+                    color: VEGATheme.muted
+                    font.pointSize: ScreenTools.smallFontPointSize
+                }
+
+                QGCLabel {
+                    Layout.fillWidth: true
+                    text: stRow.modelData.text
+                    color: root._statusSeverityColor(stRow.modelData.severityLabel)
+                    font.pointSize: ScreenTools.smallFontPointSize
+                    wrapMode: Text.WordWrap
+                }
+            }
+        }
+    }
+
+    Dialog {
+        id: forceArmDialog
+        title: qsTr("Confirm Force Arm (MAV_CMD_COMPONENT_ARM_DISARM p2=21196)")
+        width: Math.min(root.width * 0.7, ScreenTools.defaultFontPixelWidth * 56)
+        modal: true
+        standardButtons: Dialog.Yes | Dialog.Cancel
+
+        onAccepted: {
+            if (root.activeVehicle) {
+                root.activeVehicle.sendMavCommand(root.activeVehicle.defaultComponentId(), 400, true, 1.0, 21196.0)
+            }
+        }
+
+        contentItem: QGCLabel {
+            text: qsTr("Force Arming sends parameter2 = 21196 and BYPASSES firmware pre-arm safety checks (PREARM_MSK). Motors will spin at MOT_SPIN_ARM immediately. Proceed ONLY if you understand all risks and the area is clear.")
+            color: VEGATheme.warningText
+            wrapMode: Text.WordWrap
+        }
+    }
+
+    Dialog {
+        id: abortFlightDialog
+        title: qsTr("Confirm Flight Termination (MAV_CMD_DO_FLIGHTTERMINATION 185)")
+        width: Math.min(root.width * 0.7, ScreenTools.defaultFontPixelWidth * 56)
+        modal: true
+        standardButtons: Dialog.Yes | Dialog.Cancel
+
+        onAccepted: {
+            if (root.activeVehicle) {
+                root.activeVehicle.sendMavCommand(root.activeVehicle.defaultComponentId(), 185, true, 1.0)
+            }
+        }
+
+        contentItem: QGCLabel {
+            text: qsTr("This sends MAV_CMD_DO_FLIGHTTERMINATION (185), immediately disarming the autopilot and cutting all ESC PWM outputs to MIX_MIN_US.")
+            color: VEGATheme.errorText
+            wrapMode: Text.WordWrap
         }
     }
 

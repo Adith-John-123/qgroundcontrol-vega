@@ -167,8 +167,7 @@ void VEGADiagnosticsModel::_evaluate()
                        tr(kClassificationInspection));
     } else {
         _setDiagnostic(QStringLiteral("VEGA-TLM-001"), Severity::Info, tr("OK"),
-                       tr("Telemetry fresh: last message %1 ms ago.").arg(_telemetry->telemetryAgeMs()),
-                       tr(kClassificationInfo));
+                       tr("Telemetry fresh: active VEGA stream within freshness window."), tr(kClassificationInfo));
     }
 
     // 2. Communication quality
@@ -574,6 +573,8 @@ void VEGADiagnosticsModel::_rebuildVariantList()
         next.append(item);
     }
 
-    _diagnostics = next;
-    emit diagnosticsChanged();
+    if (_diagnostics != next) {
+        _diagnostics = next;
+        emit diagnosticsChanged();
+    }
 }

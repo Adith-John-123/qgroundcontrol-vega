@@ -27,13 +27,18 @@
 #include "ParameterManager.h"
 #include "PlanMasterController.h"
 #include "VEGAAutoPilotPlugin.h"
+#include "VEGACalibrationController.h"
 #include "VEGACapabilityModel.h"
 #include "VEGADiagnosticsModel.h"
 #include "VEGAFirmwarePlugin.h"
+#include "VEGAFlasherController.h"
+#include "VEGAMotorController.h"
+#include "VEGAOnboardLogController.h"
 #include "VEGAParameterController.h"
 #include "VEGASessionAnalytics.h"
 #include "VEGATelemetryLogAnalyzer.h"
 #include "VEGATelemetryModel.h"
+#include "VEGATuningController.h"
 #include "Vehicle.h"
 #include "VehicleReadiness.h"
 #include "VehicleSupports.h"
@@ -67,7 +72,7 @@ struct FirmwareParamTruth
 
 // Independent ground-truth mirror of VEGA ARIES firmware tables
 // (comms/sensor_compat.c, common/board.h, sensors/sensor_filter.h, comms/frame_config.h).
-constexpr std::array<FirmwareParamTruth, 114> kFirmwareParamTruth = {{
+constexpr std::array<FirmwareParamTruth, 168> kFirmwareParamTruth = {{
     {0, "GYRO_BIAS_X_MDPS", 0, -250000, 250000, false},
     {1, "GYRO_BIAS_Y_MDPS", 0, -250000, 250000, false},
     {2, "GYRO_BIAS_Z_MDPS", 0, -250000, 250000, false},
@@ -77,7 +82,7 @@ constexpr std::array<FirmwareParamTruth, 114> kFirmwareParamTruth = {{
     {6, "BARO_BASE_PA", 101325, 30000, 120000, false},
     {7, "CAL_SCHEMA", 1, 1, 1, true},
     {8, "MAG_SUPPORTED", 0, 0, 0, true},
-    {9, "CAL_VOLATILE", 1, 1, 1, true},
+    {9, "CAL_VOLATILE", 0, 0, 1, true},
     {10, "IMU_ACC_ALPHA", 8192, 1, 32768, false},
     {11, "IMU_GYR_ALPHA", 16384, 1, 32768, false},
     {12, "IMU_TMP_ALPHA", 4096, 1, 32768, false},
@@ -156,22 +161,22 @@ constexpr std::array<FirmwareParamTruth, 114> kFirmwareParamTruth = {{
     {85, "STK_WARN_PM", 750, 100, 990, false},
     {86, "STK_CRIT_PM", 900, 100, 1000, false},
     {87, "LOOP_CRIT_MISS", 10, 1, 1000, false},
-    {88, "PID_ROLL_KP_MP", 0, 0, 50000, false},
+    {88, "PID_ROLL_KP_MP", 10, 0, 50000, false},
     {89, "PID_ROLL_KI_MP", 0, 0, 50000, false},
-    {90, "PID_ROLL_KD_MP", 0, 0, 50000, false},
-    {91, "PID_PITCH_KP_MP", 0, 0, 50000, false},
+    {90, "PID_ROLL_KD_MP", 3, 0, 50000, false},
+    {91, "PID_PITCH_KP_MP", 10, 0, 50000, false},
     {92, "PID_PITCH_KI_MP", 0, 0, 50000, false},
-    {93, "PID_PITCH_KD_MP", 0, 0, 50000, false},
-    {94, "PID_YAW_KP_MP", 0, 0, 50000, false},
+    {93, "PID_PITCH_KD_MP", 3, 0, 50000, false},
+    {94, "PID_YAW_KP_MP", 10, 0, 50000, false},
     {95, "PID_YAW_KI_MP", 0, 0, 50000, false},
-    {96, "PID_YAW_KD_MP", 0, 0, 50000, false},
+    {96, "PID_YAW_KD_MP", 3, 0, 50000, false},
     {97, "MIX_IDLE_US", 1000, 900, 1200, false},
     {98, "MIX_MIN_US", 1100, 1000, 1400, false},
     {99, "MIX_MAX_US", 1900, 1500, 2100, false},
     {100, "MAV_SYS_ID", 1, 1, 1, true},
     {101, "MAV_COMP_ID", 1, 1, 1, true},
-    {102, "MAV_MAX_PAYLOAD", 64, 64, 64, true},
-    {103, "PWM_OPERATIONAL", 1, 0, 1, true},
+    {102, "MAV_MAX_PAYLOAD", 128, 128, 128, true},
+    {103, "PWM_OPERATIONAL", 0, 0, 1, true},
     {104, "RC_PROTO_CAP", 0, 0, 2, true},
     {105, "MOTOR_ENABLE", 0, 0, 1, false},
     {106, "MOTOR_PWM_HZ", 50, 50, 400, false},
@@ -182,12 +187,65 @@ constexpr std::array<FirmwareParamTruth, 114> kFirmwareParamTruth = {{
     {111, "RC_MAP_YAW", 4, 0, 16, false},
     {112, "RC_MAP_ARM", 0, 0, 16, false},
     {113, "RC_MAP_MODE", 0, 0, 16, false},
+    {114, "STOR_SEQ", 0, 0, 16777215, true},
+    {115, "BRD_ROT", 0, 0, 42, false},
+    {116, "TRIM_ROLL_MDEG", 0, -15000, 15000, false},
+    {117, "TRIM_PITCH_MDEG", 0, -15000, 15000, false},
+    {118, "ACC_SCL_X_MP", 1000, 800, 1200, false},
+    {119, "ACC_SCL_Y_MP", 1000, 800, 1200, false},
+    {120, "ACC_SCL_Z_MP", 1000, 800, 1200, false},
+    {121, "RC1_MIN", 1000, 800, 1450, false},
+    {122, "RC1_MAX", 2000, 1550, 2200, false},
+    {123, "RC1_TRIM", 1500, 1200, 1800, false},
+    {124, "RC1_REV", 0, 0, 1, false},
+    {125, "RC2_MIN", 1000, 800, 1450, false},
+    {126, "RC2_MAX", 2000, 1550, 2200, false},
+    {127, "RC2_TRIM", 1500, 1200, 1800, false},
+    {128, "RC2_REV", 0, 0, 1, false},
+    {129, "RC3_MIN", 1000, 800, 1450, false},
+    {130, "RC3_MAX", 2000, 1550, 2200, false},
+    {131, "RC3_TRIM", 1500, 1200, 1800, false},
+    {132, "RC3_REV", 0, 0, 1, false},
+    {133, "RC4_MIN", 1000, 800, 1450, false},
+    {134, "RC4_MAX", 2000, 1550, 2200, false},
+    {135, "RC4_TRIM", 1500, 1200, 1800, false},
+    {136, "RC4_REV", 0, 0, 1, false},
+    {137, "RC_DEADZONE_US", 15, 0, 100, false},
+    {138, "MODE_CH", 5, 0, 16, false},
+    {139, "MODE_SLOT1", 0, 0, 8, false},
+    {140, "MODE_SLOT2", 0, 0, 8, false},
+    {141, "MODE_SLOT3", 1, 0, 8, false},
+    {142, "MODE_SLOT4", 2, 0, 8, false},
+    {143, "MODE_SLOT5", 3, 0, 8, false},
+    {144, "MODE_SLOT6", 4, 0, 8, false},
+    {145, "BATT_CELLS", 3, 1, 6, false},
+    {146, "BATT_FS_LOW_ACT", 1, 0, 3, false},
+    {147, "BATT_FS_CRT_ACT", 2, 0, 4, false},
+    {148, "FS_RC_MS", 1000, 200, 10000, false},
+    {149, "FS_RC_ACT", 3, 0, 4, false},
+    {150, "FS_GCS_MS", 5000, 0, 30000, false},
+    {151, "FS_GCS_ACT", 0, 0, 3, false},
+    {152, "FENCE_ENABLE", 0, 0, 1, false},
+    {153, "FENCE_ALT_M", 50, 5, 500, false},
+    {154, "FENCE_RAD_M", 100, 10, 2000, false},
+    {155, "FENCE_ACT", 2, 0, 3, false},
+    {156, "MOT_SPIN_ARM", 70, 0, 250, false},
+    {157, "MOT_TEST_MAX_PCT", 20, 1, 25, false},
+    {158, "ARM_CHK_MASK", 65535, 0, 65535, false},
+    {159, "PID_SUPPORTED", 1, 0, 1, true},
+    {160, "FLIGHT_UNLOCK", 0, 0, 1, false},
+    {161, "RAT_RLL_IMAX", 500, 0, 5000, false},
+    {162, "RAT_PIT_IMAX", 500, 0, 5000, false},
+    {163, "RAT_YAW_IMAX", 500, 0, 5000, false},
+    {164, "ANG_RLL_P_MP", 4500, 500, 15000, false},
+    {165, "ANG_PIT_P_MP", 4500, 500, 15000, false},
+    {166, "ANG_YAW_P_MP", 3000, 500, 15000, false},
+    {167, "DTERM_LPF_HZ", 30, 5, 100, false},
 }};
 
 bool isReadOnlyInVegaUi(const FirmwareParamTruth& truth)
 {
-    const QString name = QString::fromLatin1(truth.name);
-    return truth.readOnly || name.startsWith(QStringLiteral("PID_"));
+    return truth.readOnly;
 }
 
 float makeRawFloatBitsFromInt32(qint32 intBits)
@@ -261,10 +319,10 @@ void VEGAPluginTest::_testVegaAriesIdentificationAndCapabilities()
     // VEGA plugins and component model attached
     auto* const fwPlugin = qobject_cast<VEGAFirmwarePlugin*>(_vehicle->firmwarePlugin());
     QVERIFY(fwPlugin != nullptr);
-    QVERIFY(fwPlugin->flightModes(_vehicle).isEmpty());
+    QCOMPARE(fwPlugin->flightModes(_vehicle).size(), 9);
     QCOMPARE(fwPlugin->flightMode(0, 0), QStringLiteral("PreFlight"));
-    QVERIFY(!fwPlugin->isCapable(_vehicle, FirmwarePlugin::SetFlightModeCapability));
-    QVERIFY(!fwPlugin->MAV_CMD_DO_SET_MODE_is_supported());
+    QVERIFY(fwPlugin->isCapable(_vehicle, FirmwarePlugin::SetFlightModeCapability));
+    QVERIFY(fwPlugin->MAV_CMD_DO_SET_MODE_is_supported());
 
     auto* const autoPilot = qobject_cast<VEGAAutoPilotPlugin*>(_vehicle->autopilotPlugin());
     QVERIFY(autoPilot != nullptr);
@@ -296,8 +354,8 @@ void VEGAPluginTest::_testVegaAriesIdentificationAndCapabilities()
     QCOMPARE(caps->firmwareVersionString(), QStringLiteral("0.2.0"));
 
     QCOMPARE(caps->parametersState(), VEGACapabilityModel::CapabilityState::Available);
-    QCOMPARE(caps->parameterCount(), 114);
-    QCOMPARE(caps->parametersVolatile(), true);
+    QCOMPARE(caps->parameterCount(), 168);
+    QCOMPARE(caps->parametersVolatile(), false);
 
     QCOMPARE(caps->frameParamState(), VEGACapabilityModel::CapabilityState::Available);
     QCOMPARE(caps->frameOperationalState(), VEGACapabilityModel::CapabilityState::NotYetVerified);
@@ -311,20 +369,25 @@ void VEGAPluginTest::_testVegaAriesIdentificationAndCapabilities()
     QCOMPARE(caps->magState(), VEGACapabilityModel::CapabilityState::Unsupported);
     QCOMPARE(caps->batteryState(), VEGACapabilityModel::CapabilityState::NotDetected);
     QCOMPARE(caps->rcState(), VEGACapabilityModel::CapabilityState::Unsupported);
-    QCOMPARE(caps->flightModesState(), VEGACapabilityModel::CapabilityState::Unsupported);
-    QCOMPARE(caps->motorOutputState(), VEGACapabilityModel::CapabilityState::Unsupported);
-    QCOMPARE(caps->armingState(), VEGACapabilityModel::CapabilityState::Unsupported);
+    QCOMPARE(caps->flightModesState(), VEGACapabilityModel::CapabilityState::Supported);
+    QVERIFY(caps->missionFenceSupported());
+    QVERIFY(caps->flightTerminationSupported());
+    QCOMPARE(caps->motorOutputState(), VEGACapabilityModel::CapabilityState::Available);
+    QCOMPARE(caps->armingState(), VEGACapabilityModel::CapabilityState::Supported);
     QCOMPARE(caps->missionState(), VEGACapabilityModel::CapabilityState::Supported);
-    QCOMPARE(caps->tuningState(), VEGACapabilityModel::CapabilityState::Unsupported);
+    QCOMPARE(caps->tuningState(), VEGACapabilityModel::CapabilityState::Available);
 
     // Verify dynamic reactivity when FRAME_TYPE changes from X (1) to Plus (0)
     // Wait for vehicle read-back confirmation and pending write completion before link teardown.
     QSignalSpy vehicleUpdatedSpy(frameTypeFact, &Fact::vehicleUpdated);
     QVERIFY(vehicleUpdatedSpy.isValid());
+    expectAppMessage(QRegularExpression(QStringLiteral("Vehicle reboot required for changes to take effect")));
     frameTypeFact->setRawValue(0);
     QTRY_COMPARE_WITH_TIMEOUT(caps->frameTypeLabel(), QStringLiteral("Plus (0)"), TestTimeout::mediumMs());
     QCOMPARE(caps->frameTypeValue(), 0);
     QTRY_VERIFY_WITH_TIMEOUT((vehicleUpdatedSpy.count() >= 1) && !paramMgr->pendingWrites(), TestTimeout::mediumMs());
+    QCoreApplication::processEvents();
+    verifyExpectedLogMessage();
 }
 
 void VEGAPluginTest::_testParameterMetadataAndMockLinkConsistency()
@@ -372,7 +435,9 @@ void VEGAPluginTest::_testParameterMetadataAndMockLinkConsistency()
         QCOMPARE(cols.at(0).toInt(), 1);
         QCOMPARE(cols.at(1).toInt(), 1);
         QCOMPARE(cols.at(2), QLatin1String(truth.name));
-        QCOMPARE(cols.at(3).toInt(), truth.defaultValue);
+        const int expectedMockDefault =
+            (QLatin1String(truth.name) == QLatin1String("PWM_OPERATIONAL")) ? 1 : truth.defaultValue;
+        QCOMPARE(cols.at(3).toInt(), expectedMockDefault);
         QCOMPARE(cols.at(4).toInt(), static_cast<int>(MAV_PARAM_TYPE_INT32));
     }
 
@@ -384,8 +449,8 @@ void VEGAPluginTest::_testParameterMetadataAndMockLinkConsistency()
     QVERIFY(autoPilot);
     VEGAParameterController* const ctrl = autoPilot->parameterController();
     QVERIFY(ctrl);
-    QCOMPARE(ctrl->expectedCount(), 114);
-    QCOMPARE(ctrl->loadedCount(), 114);
+    QCOMPARE(ctrl->expectedCount(), 168);
+    QCOMPARE(ctrl->loadedCount(), 168);
     QCOMPARE(ctrl->missingCount(), 0);
     QCOMPARE(ctrl->readState(), VEGAParameterController::ReadState::Loaded);
 
@@ -396,7 +461,8 @@ void VEGAPluginTest::_testParameterMetadataAndMockLinkConsistency()
         QVERIFY2(entry != nullptr, truth.name);
         QVERIFY(entry->presentOnVehicle());
         QCOMPARE(entry->index(), truth.index);
-        QCOMPARE(entry->confirmedValue(), truth.defaultValue);
+        const int expectedRuntimeVal = (name == QLatin1String("PWM_OPERATIONAL")) ? 1 : truth.defaultValue;
+        QCOMPARE(entry->confirmedValue(), expectedRuntimeVal);
         QCOMPARE(entry->defaultValue(), truth.defaultValue);
         QCOMPARE(entry->minValue(), truth.minValue);
         QCOMPARE(entry->maxValue(), truth.maxValue);
@@ -405,7 +471,7 @@ void VEGAPluginTest::_testParameterMetadataAndMockLinkConsistency()
         Fact* const fact = paramMgr->getParameter(ParameterManager::defaultComponentId, name);
         QVERIFY(fact != nullptr);
         QCOMPARE(fact->type(), FactMetaData::valueTypeInt32);
-        QCOMPARE(fact->rawValue().toInt(), truth.defaultValue);
+        QCOMPARE(fact->rawValue().toInt(), expectedRuntimeVal);
         QCOMPARE(fact->metaData()->readOnly(), isReadOnlyInVegaUi(truth));
     }
 
@@ -427,6 +493,12 @@ void VEGAPluginTest::_testParameterMetadataAndMockLinkConsistency()
     QVERIFY(imuMedianEntry->hasEnumValues());
     QCOMPARE(imuMedianEntry->enumOptions().size(), 2);
     QCOMPARE(imuMedianEntry->confirmedDisplayValue(), QStringLiteral("Disabled (0)"));
+
+    VEGAParameterEntry* const brdRotEntry = ctrl->entryForName(QStringLiteral("BRD_ROT"));
+    QVERIFY(brdRotEntry != nullptr);
+    QVERIFY(brdRotEntry->rebootRequired());
+    QCOMPARE(brdRotEntry->enumOptions().size(), 12);
+    QVERIFY(ctrl->entryForName(QStringLiteral("STOR_SEQ"))->readOnly());
 
     VEGAParameterEntry* const imuWarmupEntry = ctrl->entryForName(QStringLiteral("IMU_WARMUP"));
     QVERIFY(imuWarmupEntry != nullptr);
@@ -532,7 +604,9 @@ void VEGAPluginTest::_testParameterReadLifecycleAndFaults()
     QCOMPARE(ctrl->readState(), VEGAParameterController::ReadState::Loading);
 
     QTRY_COMPARE_WITH_TIMEOUT(ctrl->readState(), VEGAParameterController::ReadState::Loaded, TestTimeout::mediumMs());
-    QCOMPARE(ctrl->loadedCount(), 114);
+    ignoreLogMessage("API.QGCApplication.AppMessage", QtDebugMsg,
+                     QRegularExpression(QStringLiteral("Vehicle reboot required for changes to take effect")));
+    QCOMPARE(ctrl->loadedCount(), 168);
     QCOMPARE(ctrl->missingCount(), 0);
     QCOMPARE(ctrl->entryForName(QStringLiteral("SYS_CLK_HZ"))->confirmedValue(), 100000000);
     QCOMPARE(ctrl->entryForName(QStringLiteral("FRAME_TYPE"))->confirmedValue(), 1);
@@ -552,7 +626,7 @@ void VEGAPluginTest::_testParameterReadLifecycleAndFaults()
     VEGAParameterController* const partialCtrl = partialPlugin->parameterController();
     QTRY_COMPARE_WITH_TIMEOUT(partialCtrl->readState(), VEGAParameterController::ReadState::PartialMissing,
                               TestTimeout::mediumMs());
-    QCOMPARE(partialCtrl->loadedCount(), 107);
+    QCOMPARE(partialCtrl->loadedCount(), 167);
     QCOMPARE(partialCtrl->missingCount(), 1);
     QVERIFY(partialCtrl->missingParameterNames().contains(QStringLiteral("BARO_POLL_MS")));
     QVERIFY(!partialCtrl->entryForName(QStringLiteral("BARO_POLL_MS"))->presentOnVehicle());
@@ -615,7 +689,7 @@ void VEGAPluginTest::_testParameterWriteValidationRejectionTimeoutAndReboot()
                               TestTimeout::mediumMs());
     QCOMPARE(ctrl->entryForName(QStringLiteral("IMU_WARMUP"))->confirmedValue(), 12);
     QCOMPARE(ctrl->lastBannerMessage(),
-             QStringLiteral("Parameter updated in firmware RAM. This change will not survive a reboot."));
+             QStringLiteral("Parameter updated in firmware RAM. Save to Flash to persist across reboot."));
 
     // --- C. Duplicate ACK handled cleanly ---
     _mockLink->setVegaParamSetDuplicateAck(true);
@@ -652,6 +726,8 @@ void VEGAPluginTest::_testParameterWriteValidationRejectionTimeoutAndReboot()
         paramMgr->getParameter(ParameterManager::defaultComponentId, QStringLiteral("FRAME_TYPE"));
     QVERIFY(rawFrameTypeFact);
     paramSetFailureSpy.clear();
+    ignoreLogMessage("API.QGCApplication.AppMessage", QtDebugMsg,
+                     QRegularExpression(QStringLiteral("Vehicle reboot required for changes to take effect")));
     expectAppMessage(QRegularExpression(QStringLiteral("Parameter write failed")));
     ctrl->setDraftText(QStringLiteral("FRAME_TYPE"), QStringLiteral("0"));
     rawFrameTypeFact->setRawValue(77);
@@ -665,6 +741,8 @@ void VEGAPluginTest::_testParameterWriteValidationRejectionTimeoutAndReboot()
     // --- F. Pending state + Concurrent write guard + WriteTimedOut + Retry + Late ACK ---
     _mockLink->setParamSetFailureMode(MockLink::FailParamSetNoAck);
     paramSetFailureSpy.clear();
+    ignoreLogMessage("API.QGCApplication.AppMessage", QtDebugMsg,
+                     QRegularExpression(QStringLiteral("Vehicle reboot required for changes to take effect")));
     expectAppMessage(QRegularExpression(QStringLiteral("Parameter write failed")));
     QVERIFY(ctrl->applyParameterValue(QStringLiteral("BARO_BASE_PA"), QStringLiteral("100500")));
     QCOMPARE(ctrl->entryForName(QStringLiteral("BARO_BASE_PA"))->writeState(),
@@ -694,6 +772,8 @@ void VEGAPluginTest::_testParameterWriteValidationRejectionTimeoutAndReboot()
     // Late ACK arriving AFTER timeout syncs confirmed value cleanly without crashing
     _mockLink->setParamSetFailureMode(MockLink::FailParamSetNoAck);
     paramSetFailureSpy.clear();
+    ignoreLogMessage("API.QGCApplication.AppMessage", QtDebugMsg,
+                     QRegularExpression(QStringLiteral("Vehicle reboot required for changes to take effect")));
     expectAppMessage(QRegularExpression(QStringLiteral("Parameter write failed")));
     QVERIFY(ctrl->applyParameterValue(QStringLiteral("BARO_BAD_MAX"), QStringLiteral("6")));
     QTRY_COMPARE_WITH_TIMEOUT(ctrl->entryForName(QStringLiteral("BARO_BAD_MAX"))->writeState(),
@@ -719,6 +799,8 @@ void VEGAPluginTest::_testParameterWriteValidationRejectionTimeoutAndReboot()
     _mockLink->simulateVegaReboot();
     ctrl->refreshParameters();
     QTRY_COMPARE_WITH_TIMEOUT(ctrl->readState(), VEGAParameterController::ReadState::Loaded, TestTimeout::mediumMs());
+    ignoreLogMessage("API.QGCApplication.AppMessage", QtDebugMsg,
+                     QRegularExpression(QStringLiteral("Vehicle reboot required for changes to take effect")));
     QCOMPARE(ctrl->entryForName(QStringLiteral("FRAME_TYPE"))->confirmedValue(), 1);
     QCOMPARE(ctrl->entryForName(QStringLiteral("FRAME_TYPE"))->confirmedDisplayValue(), QStringLiteral("X (1)"));
     QCOMPARE(caps->frameTypeValue(), 1);
@@ -886,6 +968,8 @@ void VEGAPluginTest::_testVegaSensorParamsValidationAndRejection()
     VEGAParameterController* const ctrl = autoPilot->parameterController();
     QVERIFY(ctrl != nullptr);
     QTRY_COMPARE_WITH_TIMEOUT(ctrl->readState(), VEGAParameterController::ReadState::Loaded, TestTimeout::mediumMs());
+    ignoreLogMessage("API.QGCApplication.AppMessage", QtDebugMsg,
+                     QRegularExpression(QStringLiteral("Vehicle reboot required for changes to take effect")));
 
     // Valid writable sensor RAM edits apply cleanly through MAVLink INT32 wire codec
     QVERIFY(ctrl->applyParameterValue(QStringLiteral("GYRO_BIAS_X_MDPS"), QStringLiteral("1250")));
@@ -925,15 +1009,36 @@ void VEGAPluginTest::_testVegaSensorParamsValidationAndRejection()
     QVERIFY(!ctrl->applyParameterValue(QStringLiteral("CAL_SCHEMA"), QStringLiteral("2")));
     QVERIFY(!ctrl->applyParameterValue(QStringLiteral("MAG_SUPPORTED"), QStringLiteral("1")));
     QVERIFY(!ctrl->applyParameterValue(QStringLiteral("RC_ENABLE"), QStringLiteral("0")));
-    QVERIFY(!ctrl->applyParameterValue(QStringLiteral("PID_ROLL_KP_MP"), QStringLiteral("100")));
-    QVERIFY(!ctrl->applyParameterValue(QStringLiteral("MIX_IDLE_US"), QStringLiteral("1100")));
-    QCOMPARE(ctrl->entryForName(QStringLiteral("PID_ROLL_KP_MP"))->confirmedValue(), 0);
-    QCOMPARE(ctrl->entryForName(QStringLiteral("MIX_IDLE_US"))->confirmedValue(), 1000);
+    QVERIFY(!ctrl->applyParameterValue(QStringLiteral("PWM_OPERATIONAL"), QStringLiteral("0")));
+    QVERIFY(!ctrl->applyParameterValue(QStringLiteral("PID_SUPPORTED"), QStringLiteral("0")));
+    QCOMPARE(ctrl->entryForName(QStringLiteral("PID_ROLL_KP_MP"))->confirmedValue(), 10);
+    QCOMPARE(ctrl->entryForName(QStringLiteral("MOTOR_ENABLE"))->confirmedValue(), 0);
+    QCOMPARE(ctrl->entryForName(QStringLiteral("PWM_OPERATIONAL"))->confirmedValue(), 1);
+    QCOMPARE(ctrl->entryForName(QStringLiteral("PID_SUPPORTED"))->confirmedValue(), 1);
+
+    // Phase 4 unlocked RW tuning & motor enable parameters accept valid writes
+    QVERIFY(ctrl->applyParameterValue(QStringLiteral("PID_ROLL_KP_MP"), QStringLiteral("100")));
+    QTRY_COMPARE_WITH_TIMEOUT(ctrl->entryForName(QStringLiteral("PID_ROLL_KP_MP"))->confirmedValue(), 100,
+                              TestTimeout::mediumMs());
+    QTRY_VERIFY_WITH_TIMEOUT(!ctrl->writeInProgress(), TestTimeout::mediumMs());
+
+    QVERIFY(ctrl->applyParameterValue(QStringLiteral("MOTOR_ENABLE"), QStringLiteral("1")));
+    QTRY_COMPARE_WITH_TIMEOUT(ctrl->entryForName(QStringLiteral("MOTOR_ENABLE"))->confirmedValue(), 1,
+                              TestTimeout::mediumMs());
+    QTRY_VERIFY_WITH_TIMEOUT(!ctrl->writeInProgress(), TestTimeout::mediumMs());
+
+    // MIX_IDLE_US is writable within its valid range
+    QVERIFY(ctrl->applyParameterValue(QStringLiteral("MIX_IDLE_US"), QStringLiteral("1100")));
+    QTRY_COMPARE_WITH_TIMEOUT(ctrl->entryForName(QStringLiteral("MIX_IDLE_US"))->confirmedValue(), 1100,
+                              TestTimeout::mediumMs());
+    QTRY_VERIFY_WITH_TIMEOUT(!ctrl->writeInProgress(), TestTimeout::mediumMs());
 
     // Simulate firmware reboot -> all sensor RAM edits reset back to defaults
     _mockLink->simulateVegaReboot();
     ctrl->refreshParameters();
     QTRY_COMPARE_WITH_TIMEOUT(ctrl->readState(), VEGAParameterController::ReadState::Loaded, TestTimeout::mediumMs());
+    ignoreLogMessage("API.QGCApplication.AppMessage", QtDebugMsg,
+                     QRegularExpression(QStringLiteral("Vehicle reboot required for changes to take effect")));
     QCOMPARE(ctrl->entryForName(QStringLiteral("GYRO_BIAS_X_MDPS"))->confirmedValue(), 0);
     QCOMPARE(ctrl->entryForName(QStringLiteral("ACCEL_BIAS_Z_MG"))->confirmedValue(), 0);
     QCOMPARE(ctrl->entryForName(QStringLiteral("BARO_BASE_PA"))->confirmedValue(), 101325);
@@ -973,8 +1078,8 @@ void VEGAPluginTest::_testVegaUnsupportedCommandsAndFaultStates()
     QSignalSpy cmdResultSpy(_vehicle, &Vehicle::mavCommandResult);
     QVERIFY(cmdResultSpy.isValid());
 
-    auto verifyCommandResult = [&](MAV_CMD cmd, MAV_RESULT expectedResult, float param1 = 0.0f,
-                                   float param2 = 0.0f, float param3 = 0.0f, float param4 = 0.0f) {
+    auto verifyCommandResult = [&](MAV_CMD cmd, MAV_RESULT expectedResult, float param1 = 0.0f, float param2 = 0.0f,
+                                   float param3 = 0.0f, float param4 = 0.0f) {
         cmdResultSpy.clear();
         _vehicle->sendMavCommand(_vehicle->defaultComponentId(), cmd, false, param1, param2, param3, param4);
         QTRY_VERIFY_WITH_TIMEOUT(cmdResultSpy.count() >= 1, TestTimeout::mediumMs());
@@ -984,16 +1089,18 @@ void VEGAPluginTest::_testVegaUnsupportedCommandsAndFaultStates()
     };
 
     verifyCommandResult(MAV_CMD_COMPONENT_ARM_DISARM, MAV_RESULT_DENIED, 1.0f);
-    verifyCommandResult(MAV_CMD_PREFLIGHT_CALIBRATION, MAV_RESULT_UNSUPPORTED);
+    verifyCommandResult(MAV_CMD_PREFLIGHT_CALIBRATION, MAV_RESULT_UNSUPPORTED, 0.0f, 1.0f);
+    // Motor test denied while MOTOR_ENABLE = 0
     verifyCommandResult(MAV_CMD_DO_MOTOR_TEST, MAV_RESULT_DENIED, 1.0f, 0.0f, 10.0f, 1.0f);
-    verifyCommandResult(MAV_CMD_DO_SET_MODE, MAV_RESULT_UNSUPPORTED, 1.0f, 2.0f);
+    verifyCommandResult(MAV_CMD_DO_SET_MODE, MAV_RESULT_UNSUPPORTED, 0.0f, 2.0f);
 
-    // Even a forged parameter value cannot override the bench lock.
+    // Enabling MOTOR_ENABLE allows motor test (<= MOT_TEST_MAX_PCT) while still blocking un-unlocked Arm
     _mockLink->setInt32ParamValue(MAV_COMP_ID_AUTOPILOT1, QStringLiteral("MOTOR_ENABLE"), 1);
     _mockLink->emitVegaTelemetryBurst();
     verifyCommandResult(MAV_CMD_COMPONENT_ARM_DISARM, MAV_RESULT_DENIED, 1.0f);
     verifyCommandResult(MAV_CMD_COMPONENT_ARM_DISARM, MAV_RESULT_ACCEPTED, 0.0f);
-    verifyCommandResult(MAV_CMD_DO_MOTOR_TEST, MAV_RESULT_DENIED, 1.0f, 0.0f, 10.0f, 1.0f);
+    verifyCommandResult(MAV_CMD_DO_MOTOR_TEST, MAV_RESULT_ACCEPTED, 1.0f, 0.0f, 10.0f, 1.0f);
+    verifyCommandResult(MAV_CMD_DO_MOTOR_TEST, MAV_RESULT_DENIED, 1.0f, 0.0f, 30.0f, 1.0f);
 
     // Inject sensor faults, critical sys_health, and invalid battery voltage
     _mockLink->setVegaSensorHealth(false, false, false, false);
@@ -1011,8 +1118,8 @@ void VEGAPluginTest::_testVegaUnsupportedCommandsAndFaultStates()
     QCOMPARE(telemetry->systemStatus(), static_cast<int>(MAV_STATE_CRITICAL));
     QCOMPARE(telemetry->sysHealthCode(), 2);
     QVERIFY(!telemetry->batteryVoltageValid());
-    QCOMPARE(caps->armingState(), VEGACapabilityModel::CapabilityState::Unsupported);
-    QCOMPARE(caps->motorOutputState(), VEGACapabilityModel::CapabilityState::Unsupported);
+    QCOMPARE(caps->armingState(), VEGACapabilityModel::CapabilityState::Supported);
+    QCOMPARE(caps->motorOutputState(), VEGACapabilityModel::CapabilityState::Available);
     QCOMPARE(caps->magState(), VEGACapabilityModel::CapabilityState::Unsupported);
 }
 
@@ -1029,28 +1136,29 @@ void VEGAPluginTest::_testVegaFlightModesReadinessAndCapabilities()
     VEGATelemetryModel* const telemetry = autoPilot->telemetry();
     QVERIFY(telemetry != nullptr);
 
-    // Heartbeat decoding must retain wire IDs independently of the selection list.
-    QVERIFY(vegaPlugin->flightModes(_vehicle).isEmpty());
-    QCOMPARE(vegaPlugin->flightMode(0, 0), QStringLiteral("PreFlight"));
+    // Flight mode selection and DO_SET_MODE 176 support
     const QStringList names = {QStringLiteral("Stabilize"), QStringLiteral("Alt Hold"), QStringLiteral("Loiter"),
-                               QStringLiteral("RTL"), QStringLiteral("Land"), QStringLiteral("Takeoff"),
-                               QStringLiteral("Manual"), QStringLiteral("Guided"), QStringLiteral("Auto")};
+                               QStringLiteral("RTL"),       QStringLiteral("Land"),     QStringLiteral("Takeoff"),
+                               QStringLiteral("Manual"),    QStringLiteral("Guided"),   QStringLiteral("Auto")};
+    QCOMPARE(vegaPlugin->flightModes(_vehicle), names);
+    QCOMPARE(vegaPlugin->flightMode(0, 0), QStringLiteral("PreFlight"));
     for (qsizetype i = 0; i < names.size(); ++i) {
         QCOMPARE(vegaPlugin->flightMode(MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, static_cast<uint32_t>(i)), names.at(i));
-        uint8_t baseMode = 1;
-        uint32_t customMode = 7;
-        QVERIFY(!vegaPlugin->setFlightMode(names.at(i), &baseMode, &customMode));
-        QCOMPARE(baseMode, static_cast<uint8_t>(0));
-        QCOMPARE(customMode, 0U);
+        uint8_t baseMode = 0;
+        uint32_t customMode = 99;
+        QVERIFY(vegaPlugin->setFlightMode(names.at(i), &baseMode, &customMode));
+        QCOMPARE(baseMode, static_cast<uint8_t>(MAV_MODE_FLAG_CUSTOM_MODE_ENABLED));
+        QCOMPARE(customMode, static_cast<uint32_t>(i));
     }
-    QVERIFY(!vegaPlugin->MAV_CMD_DO_SET_MODE_is_supported());
-    QVERIFY(!_vehicle->flightModeSetAvailable());
+    QVERIFY(vegaPlugin->MAV_CMD_DO_SET_MODE_is_supported());
+    QVERIFY(_vehicle->flightModeSetAvailable());
 
-    // Capability and readiness gating for VEGA
-    QVERIFY(!vegaPlugin->supportsArming(_vehicle));
+    // Capability and readiness gating for VEGA Phase 4
+    QVERIFY(vegaPlugin->supportsArming(_vehicle));
     QVERIFY(vegaPlugin->supportsSetHome(_vehicle));
     QVERIFY(vegaPlugin->supportsMissionUpload(_vehicle));
-    QVERIFY(!_vehicle->supports()->arming());
+    QVERIFY(vegaPlugin->supportedMissionCommands(_vehicle->vehicleClass()).contains(MAV_CMD_DO_SET_HOME));
+    QVERIFY(_vehicle->supports()->arming());
     QVERIFY(_vehicle->supports()->setHome());
     QVERIFY(_vehicle->supports()->missionUpload());
     QVERIFY(_vehicle->readiness() != nullptr);
@@ -1538,4 +1646,705 @@ void VEGAPluginTest::_testVegaTelemetryLogAnalysis()
     analyzer->clear();
     QVERIFY(!analyzer->analysisComplete());
     QCOMPARE(analyzer->messageCount(), 0);
+}
+
+void VEGAPluginTest::_testVegaPhase1TruthAndValidation()
+{
+    _connectMockLink(MAV_AUTOPILOT_GENERIC, MockConfiguration::FailNone, MockConfiguration::OptionVegaAries);
+    QVERIFY(_vehicle);
+    QVERIFY(waitForParametersReady());
+
+    auto* const vegaPlugin = qobject_cast<VEGAFirmwarePlugin*>(_vehicle->firmwarePlugin());
+    auto* const autoPilot = qobject_cast<VEGAAutoPilotPlugin*>(_vehicle->autopilotPlugin());
+    QVERIFY(vegaPlugin != nullptr);
+    QVERIFY(autoPilot != nullptr);
+    VEGACapabilityModel* const caps = autoPilot->capabilities();
+    VEGATelemetryModel* const telemetry = autoPilot->telemetry();
+    VEGAParameterController* const ctrl = autoPilot->parameterController();
+    QVERIFY(caps && telemetry && ctrl);
+    QTRY_COMPARE_WITH_TIMEOUT(ctrl->readState(), VEGAParameterController::ReadState::Loaded, TestTimeout::mediumMs());
+    ignoreLogMessage("API.QGCApplication.AppMessage", QtDebugMsg,
+                     QRegularExpression(QStringLiteral("Vehicle reboot required for changes to take effect")));
+
+    // 1. adjustIncomingMavlinkMessage must only decode INT32-as-float on compId AUTOPILOT1 when param_type == REAL32
+    mavlink_param_value_t pv{};
+    std::memcpy(pv.param_id, "GYRO_BIAS_X_MDPS", 16);
+    pv.param_type = MAV_PARAM_TYPE_INT32;
+    const qint32 intPattern = 777;
+    std::memcpy(&pv.param_value, &intPattern, sizeof(pv.param_value));
+    mavlink_message_t wrongCompMsg{};
+    mavlink_msg_param_value_encode(_vehicle->id(), MAV_COMP_ID_CAMERA, &wrongCompMsg, &pv);
+
+    mavlink_param_value_t realPv{};
+    std::memcpy(realPv.param_id, "SOME_FLOAT_VAL", 14);
+    realPv.param_type = MAV_PARAM_TYPE_REAL32;
+    realPv.param_value = 3.25f;
+    mavlink_message_t real32Msg{};
+    mavlink_msg_param_value_encode(_vehicle->id(), MAV_COMP_ID_AUTOPILOT1, &real32Msg, &realPv);
+
+    mavlink_param_value_t floatIntPv{};
+    std::memcpy(floatIntPv.param_id, "GYRO_BIAS_X_MDPS", 16);
+    floatIntPv.param_type = MAV_PARAM_TYPE_INT32;
+    floatIntPv.param_value = 777.0f;
+    mavlink_message_t vegaFloatIntMsg{};
+    mavlink_msg_param_value_encode(_vehicle->id(), MAV_COMP_ID_AUTOPILOT1, &vegaFloatIntMsg, &floatIntPv);
+
+    QVERIFY(vegaPlugin->adjustIncomingMavlinkMessage(_vehicle, &wrongCompMsg));
+    mavlink_param_value_t decodedWrongComp{};
+    mavlink_msg_param_value_decode(&wrongCompMsg, &decodedWrongComp);
+    qint32 preservedPattern = 0;
+    std::memcpy(&preservedPattern, &decodedWrongComp.param_value, sizeof(preservedPattern));
+    QCOMPARE(preservedPattern, 777);
+
+    QVERIFY(vegaPlugin->adjustIncomingMavlinkMessage(_vehicle, &real32Msg));
+    mavlink_param_value_t decodedReal32{};
+    mavlink_msg_param_value_decode(&real32Msg, &decodedReal32);
+    QCOMPARE(decodedReal32.param_value, 3.25f);
+
+    QVERIFY(vegaPlugin->adjustIncomingMavlinkMessage(_vehicle, &vegaFloatIntMsg));
+    mavlink_param_value_t decodedVega{};
+    mavlink_msg_param_value_decode(&vegaFloatIntMsg, &decodedVega);
+    std::memcpy(&preservedPattern, &decodedVega.param_value, sizeof(preservedPattern));
+    QCOMPARE(preservedPattern, 777);
+
+    // 2. PREARM_MSK (#252 NAMED_VALUE_INT), SD_STATUS / STOR_SEQ, errors_count1..4, and host seq-gap loss
+    _mockLink->setVegaPrearmFailMask(0x0600U);  // RC | BENCH
+    _mockLink->setVegaSysErrorCounters(2, 1, 3, 4);
+    _mockLink->setVegaBatteryVoltageMv(11850);
+    _mockLink->emitVegaTelemetryBurst();
+
+    QTRY_VERIFY_WITH_TIMEOUT(telemetry->prearmMaskValid() && (telemetry->prearmMask() == 0x0600U),
+                             TestTimeout::mediumMs());
+    QCOMPARE(telemetry->prearmBlockers().size(), 2);
+    QCOMPARE(telemetry->prearmBlockers().at(0).toMap().value(QStringLiteral("key")).toString(), QStringLiteral("RC"));
+    QCOMPARE(telemetry->prearmBlockers().at(1).toMap().value(QStringLiteral("key")).toString(),
+             QStringLiteral("BENCH"));
+    QVERIFY(caps->prearmCheckBlocked());
+    QCOMPARE(telemetry->sysErrorsCount1(), 2);
+    QCOMPARE(telemetry->sysErrorsCount2(), 1);
+    QCOMPARE(telemetry->sysErrorsCount3(), 3);
+    QCOMPARE(telemetry->sysErrorsCount4(), 4);
+
+    _mockLink->emitVegaNamedValueInt(QStringLiteral("SD_STATUS"), 2);
+    _mockLink->emitVegaNamedValueInt(QStringLiteral("STOR_SEQ"), 42);
+    QTRY_VERIFY_WITH_TIMEOUT(telemetry->sdStatusValid() && telemetry->storSeqValid(), TestTimeout::mediumMs());
+    QCOMPARE(telemetry->sdStatus(), 2);
+    QCOMPARE(telemetry->sdStatusLabel(), QStringLiteral("Recording"));
+    QCOMPARE(telemetry->storSeq(), 42);
+
+    // Seq-gap injection for host packet-loss counter
+    const quint64 prevLoss = telemetry->hostLossCount();
+    mavlink_heartbeat_t hb{};
+    hb.type = MAV_TYPE_QUADROTOR;
+    hb.autopilot = MAV_AUTOPILOT_GENERIC;
+    hb.system_status = MAV_STATE_STANDBY;
+    mavlink_message_t seqMsg{};
+    mavlink_msg_heartbeat_encode(_vehicle->id(), MAV_COMP_ID_AUTOPILOT1, &seqMsg, &hb);
+    seqMsg.seq = 10;
+    _vehicle->mavlinkMessageReceived(seqMsg);
+    seqMsg.seq = 14;  // Gap of 3 (seq 11, 12, 13 missing)
+    _vehicle->mavlinkMessageReceived(seqMsg);
+    QVERIFY(telemetry->hostLossCount() >= (prevLoss + 3ULL));
+    QVERIFY(telemetry->hostLossPercent() > 0.0);
+
+    // 3. VEGACapabilityModel capabilities decoding & snapshot inequality fix
+    QSignalSpy capsSpy(caps, &VEGACapabilityModel::capabilitiesChanged);
+    mavlink_autopilot_version_t apVer{};
+    apVer.capabilities = MAV_PROTOCOL_CAPABILITY_MISSION_INT | MAV_PROTOCOL_CAPABILITY_COMMAND_INT |
+                         MAV_PROTOCOL_CAPABILITY_PARAM_ENCODE_BYTEWISE | MAV_PROTOCOL_CAPABILITY_FTP;
+    std::memcpy(apVer.flight_custom_version, "ARIES020", 8);
+    mavlink_message_t apVerMsg{};
+    mavlink_msg_autopilot_version_encode(_vehicle->id(), MAV_COMP_ID_AUTOPILOT1, &apVerMsg, &apVer);
+    _vehicle->mavlinkMessageReceived(apVerMsg);
+    QTRY_VERIFY_WITH_TIMEOUT(capsSpy.count() >= 1, TestTimeout::mediumMs());
+    QVERIFY(caps->mavlinkCapabilitiesSummary().contains(QStringLiteral("PARAM_ENCODE_BYTEWISE")));
+    QVERIFY(caps->mavlinkCapabilitiesSummary().contains(QStringLiteral("FTP")));
+
+    // 4. Live BATT_* parameter thresholds update VEGATelemetryModel dynamically
+    QVERIFY(ctrl->applyParameterValue(QStringLiteral("BATT_WARN_LO_MV"), QStringLiteral("12000")));
+    QTRY_COMPARE_WITH_TIMEOUT(ctrl->entryForName(QStringLiteral("BATT_WARN_LO_MV"))->confirmedValue(), 12000,
+                              TestTimeout::mediumMs());
+    QTRY_VERIFY_WITH_TIMEOUT(!ctrl->writeInProgress(), TestTimeout::mediumMs());
+    // 11.85 V < 12.00 V warning low must transition powerHealthState to Warning automatically
+    QTRY_COMPARE_WITH_TIMEOUT(telemetry->powerHealthState(), VEGATelemetryModel::PowerHealthState::Warning,
+                              TestTimeout::mediumMs());
+    QVERIFY(qAbs(telemetry->powerWarnLowV() - 12.0) < 0.01);
+
+    // 5. Dirty count & cross-parameter validation (BATT_* ordering, ATT_ACC_*, unique RC_MAP_*)
+    ctrl->setDraftText(QStringLiteral("BATT_WARN_LO_MV"), QStringLiteral("11000"));
+    QCOMPARE(ctrl->dirtyCount(), 1);
+    QVERIFY(ctrl->hasDirtyParameters());
+    ctrl->revertDraft(QStringLiteral("BATT_WARN_LO_MV"));
+    QCOMPARE(ctrl->dirtyCount(), 0);
+
+    QVERIFY(!ctrl->applyParameterValue(QStringLiteral("BATT_WARN_LO_MV"), QStringLiteral("13000")));
+    ctrl->revertDraft(QStringLiteral("BATT_WARN_LO_MV"));
+    QVERIFY(!ctrl->applyParameterValue(QStringLiteral("ATT_ACC_MIN_MG"), QStringLiteral("1300")));
+    ctrl->revertDraft(QStringLiteral("ATT_ACC_MIN_MG"));
+    QVERIFY(!ctrl->applyParameterValue(QStringLiteral("RC_MAP_ROLL"), QStringLiteral("2")));  // PITCH defaults to 2
+    ctrl->revertDraft(QStringLiteral("RC_MAP_ROLL"));
+
+    // 6. Stale timeout clears cached telemetry readouts while link remains active
+    _mockLink->setVegaTelemetrySuspended(true);
+    telemetry->setStaleTimeoutMs(120);
+    QTRY_VERIFY_WITH_TIMEOUT(telemetry->telemetryStale(), TestTimeout::mediumMs());
+    QVERIFY(telemetry->linkActive());
+    QVERIFY(!telemetry->batteryVoltageValid());
+    QVERIFY(!telemetry->imuTelemetryValid());
+    QVERIFY(!telemetry->prearmMaskValid());
+    QCOMPARE(telemetry->powerHealthState(), VEGATelemetryModel::PowerHealthState::Unknown);
+}
+
+void VEGAPluginTest::_testVegaPhase2PersistenceImportExportAndRotation()
+{
+    _connectMockLink(MAV_AUTOPILOT_GENERIC, MockConfiguration::FailNone, MockConfiguration::OptionVegaAries);
+    QVERIFY(_vehicle);
+    QVERIFY(waitForParametersReady());
+
+    auto* const autoPilot = qobject_cast<VEGAAutoPilotPlugin*>(_vehicle->autopilotPlugin());
+    QVERIFY(autoPilot != nullptr);
+    VEGACapabilityModel* const caps = autoPilot->capabilities();
+    VEGATelemetryModel* const telemetry = autoPilot->telemetry();
+    VEGAParameterController* const ctrl = autoPilot->parameterController();
+    QVERIFY(caps && telemetry && ctrl);
+    QTRY_COMPARE_WITH_TIMEOUT(ctrl->readState(), VEGAParameterController::ReadState::Loaded, TestTimeout::mediumMs());
+    ignoreLogMessage("API.QGCApplication.AppMessage", QtDebugMsg,
+                     QRegularExpression(QStringLiteral("Vehicle reboot required for changes to take effect")));
+
+    // 1. Initial Phase 2 state: CAL_VOLATILE == 0 (U5 active), STOR_SEQ == 0, PREARM_MSK 0x0800 fallback decoded
+    QVERIFY(!ctrl->calVolatile());
+    QCOMPARE(ctrl->storSeq(), 0);
+    _mockLink->emitVegaTelemetryBurst();
+    QTRY_VERIFY_WITH_TIMEOUT(telemetry->prearmMaskValid() && telemetry->prearmStorageFallback(),
+                             TestTimeout::mediumMs());
+    QVERIFY(!telemetry->prearmRebootRequired());
+
+    const QVariantList fallbackBlockers = VEGATelemetryModel::decodePrearmMask(0x1800U);
+    QCOMPARE(fallbackBlockers.size(), 2);
+    QCOMPARE(fallbackBlockers.at(0).toMap().value(QStringLiteral("key")).toString(), QStringLiteral("STORAGE"));
+    QCOMPARE(fallbackBlockers.at(1).toMap().value(QStringLiteral("key")).toString(), QStringLiteral("REBOOT"));
+
+    // 2. Unsupported BRD_ROT enum (1 = Yaw 45) is rejected; supported rotation (2 = Yaw 90) sets 0x1000 & rebootPending
+    QVERIFY(!ctrl->applyParameterValue(QStringLiteral("BRD_ROT"), QStringLiteral("1")));
+    ctrl->revertDraft(QStringLiteral("BRD_ROT"));
+
+    QVERIFY(ctrl->applyParameterValue(QStringLiteral("IMU_WARMUP"), QStringLiteral("12")));
+    QTRY_COMPARE_WITH_TIMEOUT(ctrl->entryForName(QStringLiteral("IMU_WARMUP"))->confirmedValue(), 12,
+                              TestTimeout::mediumMs());
+    QTRY_VERIFY_WITH_TIMEOUT(!ctrl->writeInProgress(), TestTimeout::mediumMs());
+
+    QVERIFY(ctrl->applyParameterValue(QStringLiteral("BRD_ROT"), QStringLiteral("2")));
+    QTRY_COMPARE_WITH_TIMEOUT(ctrl->entryForName(QStringLiteral("BRD_ROT"))->confirmedValue(), 2,
+                              TestTimeout::mediumMs());
+    QTRY_VERIFY_WITH_TIMEOUT(!ctrl->writeInProgress(), TestTimeout::mediumMs());
+
+    VEGAParameterEntry* const brdRotEntry = ctrl->entryForName(QStringLiteral("BRD_ROT"));
+    QVERIFY(brdRotEntry->flashDirty());
+    QVERIFY(brdRotEntry->rebootPending());
+    QCOMPARE(brdRotEntry->storageStateLabel(), QStringLiteral("Reboot Req."));
+    QCOMPARE(ctrl->flashDirtyCount(), 2);
+    QCOMPARE(ctrl->rebootRequiredCount(), 1);
+    QVERIFY(ctrl->hasRebootRequired());
+    QVERIFY(ctrl->canSaveToFlash());
+
+    _mockLink->emitVegaTelemetryBurst();
+    QTRY_VERIFY_WITH_TIMEOUT(telemetry->prearmRebootRequired(), TestTimeout::mediumMs());
+
+    // 3. Armed Save to Flash is denied cleanly by firmware / controller
+    _mockLink->setArmed(true);
+    _mockLink->emitVegaTelemetryBurst();
+    QTRY_VERIFY_WITH_TIMEOUT(_vehicle->armed(), TestTimeout::mediumMs());
+    QVERIFY(!ctrl->canSaveToFlash());
+
+    QSignalSpy cmdSpy(_vehicle, &Vehicle::mavCommandResult);
+    QVERIFY(cmdSpy.isValid());
+    _vehicle->sendMavCommand(_vehicle->defaultComponentId(), MAV_CMD_PREFLIGHT_STORAGE, false, 1.0f);
+    QTRY_VERIFY_WITH_TIMEOUT(cmdSpy.count() >= 1, TestTimeout::mediumMs());
+    QCOMPARE(cmdSpy.last().at(3).toInt(), static_cast<int>(MAV_RESULT_DENIED));
+
+    _mockLink->setArmed(false);
+    _mockLink->emitVegaTelemetryBurst();
+    QTRY_VERIFY_WITH_TIMEOUT(!_vehicle->armed(), TestTimeout::mediumMs());
+    QVERIFY(ctrl->canSaveToFlash());
+
+    // 4. Disarmed Save to Flash commits params, increments STOR_SEQ == 1, clears 0x0800 fallback & flashDirty
+    QVERIFY(ctrl->saveParametersToFlash());
+    QTRY_COMPARE_WITH_TIMEOUT(ctrl->storSeq(), 1, TestTimeout::mediumMs());
+    QTRY_COMPARE_WITH_TIMEOUT(ctrl->flashDirtyCount(), 0, TestTimeout::mediumMs());
+    _mockLink->emitVegaTelemetryBurst();
+    QTRY_VERIFY_WITH_TIMEOUT(!telemetry->prearmStorageFallback(), TestTimeout::mediumMs());
+    QCOMPARE(caps->storSeq(), 1);
+
+    // 5. Simulate reboot -> flash-saved values survive reboot and 0x1000 clears
+    _mockLink->simulateVegaReboot();
+    ctrl->refreshParameters();
+    QTRY_COMPARE_WITH_TIMEOUT(ctrl->readState(), VEGAParameterController::ReadState::Loaded, TestTimeout::mediumMs());
+    ignoreLogMessage("API.QGCApplication.AppMessage", QtDebugMsg,
+                     QRegularExpression(QStringLiteral("Vehicle reboot required for changes to take effect")));
+    QCOMPARE(ctrl->entryForName(QStringLiteral("IMU_WARMUP"))->confirmedValue(), 12);
+    QCOMPARE(ctrl->entryForName(QStringLiteral("BRD_ROT"))->confirmedValue(), 2);
+    QCOMPARE(ctrl->storSeq(), 1);
+    _mockLink->emitVegaTelemetryBurst();
+    QTRY_VERIFY_WITH_TIMEOUT(!telemetry->prearmRebootRequired(), TestTimeout::mediumMs());
+
+    // 6. Export (.params & .json) -> mutate RAM -> Preview Diff + Apply Import restores exported state
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    const QString paramsPath = tempDir.filePath(QStringLiteral("vega_export.params"));
+    const QString jsonPath = tempDir.filePath(QStringLiteral("vega_export.json"));
+    QVERIFY(ctrl->exportParametersToFile(paramsPath));
+    QVERIFY(ctrl->exportParametersToFile(jsonPath));
+
+    QVERIFY(ctrl->applyParameterValue(QStringLiteral("IMU_POLL_MS"), QStringLiteral("40")));
+    QTRY_COMPARE_WITH_TIMEOUT(ctrl->entryForName(QStringLiteral("IMU_POLL_MS"))->confirmedValue(), 40,
+                              TestTimeout::mediumMs());
+    QTRY_VERIFY_WITH_TIMEOUT(!ctrl->writeInProgress(), TestTimeout::mediumMs());
+
+    const int diffs = ctrl->previewImportFromFile(jsonPath);
+    QCOMPARE(diffs, 1);
+    QCOMPARE(ctrl->importValidCount(), 1);
+    QCOMPARE(ctrl->importInvalidCount(), 0);
+    QCOMPARE(ctrl->importPreviewItems().first().toMap().value(QStringLiteral("name")).toString(),
+             QStringLiteral("IMU_POLL_MS"));
+
+    QSignalSpy importSpy(ctrl, &VEGAParameterController::importCompleted);
+    QVERIFY(ctrl->applyImportedParameters());
+    QTRY_VERIFY_WITH_TIMEOUT(importSpy.count() >= 1, TestTimeout::mediumMs());
+    QCOMPARE(importSpy.last().at(0).toInt(), 1);
+    QCOMPARE(importSpy.last().at(1).toInt(), 0);
+    QCOMPARE(ctrl->entryForName(QStringLiteral("IMU_POLL_MS"))->confirmedValue(), 20);
+
+    // 7. Reset Defaults restores RAM defaults without erasing flash, and Reload restores U5 flash values
+    QVERIFY(ctrl->resetParametersToDefaults());
+    QTRY_COMPARE_WITH_TIMEOUT(ctrl->entryForName(QStringLiteral("IMU_WARMUP"))->confirmedValue(), 4,
+                              TestTimeout::mediumMs());
+    QTRY_COMPARE_WITH_TIMEOUT(ctrl->entryForName(QStringLiteral("BRD_ROT"))->confirmedValue(), 0,
+                              TestTimeout::mediumMs());
+    QTRY_COMPARE_WITH_TIMEOUT(ctrl->readState(), VEGAParameterController::ReadState::Loaded, TestTimeout::mediumMs());
+    QCOMPARE(ctrl->storSeq(), 1);
+    QCOMPARE(ctrl->entryForName(QStringLiteral("IMU_WARMUP"))->flashValue(), 12);
+    QVERIFY(ctrl->flashDirtyCount() >= 2);
+
+    QVERIFY(ctrl->reloadParametersFromFlash());
+    QTRY_COMPARE_WITH_TIMEOUT(ctrl->entryForName(QStringLiteral("IMU_WARMUP"))->confirmedValue(), 12,
+                              TestTimeout::mediumMs());
+    QTRY_COMPARE_WITH_TIMEOUT(ctrl->entryForName(QStringLiteral("BRD_ROT"))->confirmedValue(), 2,
+                              TestTimeout::mediumMs());
+    QTRY_COMPARE_WITH_TIMEOUT(ctrl->readState(), VEGAParameterController::ReadState::Loaded, TestTimeout::mediumMs());
+    QTRY_COMPARE_WITH_TIMEOUT(ctrl->flashDirtyCount(), 0, TestTimeout::mediumMs());
+}
+
+void VEGAPluginTest::_testVegaPhase3CalibrationRadioPowerModesSafety()
+{
+    _connectMockLink(MAV_AUTOPILOT_GENERIC, MockConfiguration::FailNone, MockConfiguration::OptionVegaAries);
+    QVERIFY(_vehicle);
+    QVERIFY(waitForParametersReady());
+
+    auto* const autoPilot = qobject_cast<VEGAAutoPilotPlugin*>(_vehicle->autopilotPlugin());
+    QVERIFY(autoPilot != nullptr);
+    VEGACapabilityModel* const caps = autoPilot->capabilities();
+    VEGATelemetryModel* const telemetry = autoPilot->telemetry();
+    VEGAParameterController* const ctrl = autoPilot->parameterController();
+    VEGACalibrationController* const calCtrl = autoPilot->calibrationController();
+    QVERIFY(caps && telemetry && ctrl && calCtrl);
+    QTRY_COMPARE_WITH_TIMEOUT(ctrl->readState(), VEGAParameterController::ReadState::Loaded, TestTimeout::mediumMs());
+
+    // 1. AUTOPILOT_VERSION advertises MISSION_FENCE (16384) and keeps COMPASS_CALIBRATION cleared
+    QVERIFY(caps->missionFenceSupported());
+    QVERIFY((_vehicle->capabilityBits() & MAV_PROTOCOL_CAPABILITY_MISSION_FENCE) != 0ULL);
+    QVERIFY((_vehicle->capabilityBits() & MAV_PROTOCOL_CAPABILITY_COMPASS_CALIBRATION) == 0ULL);
+
+    // 2. DO_SET_MODE (176) honors sensor prerequisites: Loiter rejected without GNSS, Alt Hold & Loiter accepted with
+    // fix
+    _mockLink->setVegaSensorHealth(true, true, false, false);
+    _mockLink->emitVegaTelemetryBurst();
+
+    QSignalSpy cmdSpy(_vehicle, &Vehicle::mavCommandResult);
+    QVERIFY(cmdSpy.isValid());
+    _vehicle->sendMavCommand(_vehicle->defaultComponentId(), MAV_CMD_DO_SET_MODE, false,
+                             static_cast<float>(MAV_MODE_FLAG_CUSTOM_MODE_ENABLED), 2.0f);
+    QTRY_VERIFY_WITH_TIMEOUT(cmdSpy.count() >= 1, TestTimeout::mediumMs());
+    QCOMPARE(cmdSpy.last().at(3).toInt(), static_cast<int>(MAV_RESULT_TEMPORARILY_REJECTED));
+    QCOMPARE(telemetry->customMode(), 0U);
+
+    cmdSpy.clear();
+    _vehicle->setFlightMode(QStringLiteral("Alt Hold"));
+    QTRY_COMPARE_WITH_TIMEOUT(telemetry->customMode(), 1U, TestTimeout::mediumMs());
+    QCOMPARE(_vehicle->flightMode(), QStringLiteral("Alt Hold"));
+
+    _mockLink->setVegaSensorHealth(true, true, true, true);
+    _mockLink->emitVegaTelemetryBurst();
+    _vehicle->setFlightMode(QStringLiteral("Loiter"));
+    QTRY_COMPARE_WITH_TIMEOUT(telemetry->customMode(), 2U, TestTimeout::mediumMs());
+    QCOMPARE(_vehicle->flightMode(), QStringLiteral("Loiter"));
+
+    // Verify MODE_CH & MODE_SLOT* parameter edits
+    QVERIFY(ctrl->applyParameterValue(QStringLiteral("MODE_SLOT3"), QStringLiteral("5")));
+    QTRY_COMPARE_WITH_TIMEOUT(ctrl->entryForName(QStringLiteral("MODE_SLOT3"))->confirmedValue(), 5,
+                              TestTimeout::mediumMs());
+    QTRY_VERIFY_WITH_TIMEOUT(!ctrl->writeInProgress(), TestTimeout::mediumMs());
+
+    // 3. Sensor Calibration Workflows: Gyro, Baro, Level Horizon, 6-Pos Accel, Cancel (#80), and Mag UNSUPPORTED
+    QVERIFY(calCtrl->startGyroCalibration());
+    QTRY_COMPARE_WITH_TIMEOUT(calCtrl->phaseState(), static_cast<int>(VEGACalibrationController::Completed),
+                              TestTimeout::mediumMs());
+    QTRY_COMPARE_WITH_TIMEOUT(ctrl->entryForName(QStringLiteral("GYRO_BIAS_X_MDPS"))->confirmedValue(), 120,
+                              TestTimeout::mediumMs());
+
+    QVERIFY(calCtrl->startLevelHorizon());
+    QTRY_COMPARE_WITH_TIMEOUT(calCtrl->phaseState(), static_cast<int>(VEGACalibrationController::Completed),
+                              TestTimeout::mediumMs());
+    QTRY_COMPARE_WITH_TIMEOUT(ctrl->entryForName(QStringLiteral("TRIM_ROLL_MDEG"))->confirmedValue(), 150,
+                              TestTimeout::mediumMs());
+
+    // Barometer calibration then cancel mid-flight with #80 COMMAND_CANCEL
+    telemetry->clearHealthLog();
+    QVERIFY(calCtrl->startBaroCalibration());
+    QVERIFY(calCtrl->active());
+    calCtrl->cancelCalibration();
+    QCOMPARE(calCtrl->phaseState(), static_cast<int>(VEGACalibrationController::Cancelled));
+    QVERIFY(!calCtrl->active());
+    QTRY_VERIFY_WITH_TIMEOUT(
+        (telemetry->healthLogCount() >= 1) && telemetry->healthLog()
+                                                  .first()
+                                                  .toMap()
+                                                  .value(QStringLiteral("text"))
+                                                  .toString()
+                                                  .contains(QStringLiteral("Calibration cancelled")),
+        TestTimeout::mediumMs());
+
+    // 6-position Accel Calibration via MAV_CMD_ACCELCAL_VEHICLE_POS (42429)
+    QVERIFY(calCtrl->startAccelCalibration());
+    QTRY_COMPARE_WITH_TIMEOUT(calCtrl->phaseState(), static_cast<int>(VEGACalibrationController::WaitingForStep),
+                              TestTimeout::mediumMs());
+    for (int step = 0; step < 6; ++step) {
+        QCOMPARE(calCtrl->accelStep(), step);
+        QVERIFY(calCtrl->confirmAccelPosition());
+        if (step < 5) {
+            QTRY_COMPARE_WITH_TIMEOUT(calCtrl->accelStep(), step + 1, TestTimeout::mediumMs());
+        }
+    }
+    QTRY_COMPARE_WITH_TIMEOUT(calCtrl->phaseState(), static_cast<int>(VEGACalibrationController::Completed),
+                              TestTimeout::mediumMs());
+    QTRY_COMPARE_WITH_TIMEOUT(ctrl->entryForName(QStringLiteral("ACC_SCL_X_MP"))->confirmedValue(), 1002,
+                              TestTimeout::mediumMs());
+
+    // Magnetometer calibration command rejected with UNSUPPORTED
+    cmdSpy.clear();
+    _vehicle->sendMavCommand(_vehicle->defaultComponentId(), MAV_CMD_DO_START_MAG_CAL, false, 0.0f);
+    QTRY_VERIFY_WITH_TIMEOUT(cmdSpy.count() >= 1, TestTimeout::mediumMs());
+    QCOMPARE(cmdSpy.last().at(3).toInt(), static_cast<int>(MAV_RESULT_UNSUPPORTED));
+
+    // 4. Radio Calibration: span < 400 us & duplicate axis rejection, then valid capture -> RC1..4_* saved
+    _mockLink->setVegaRcChannels({1450, 1450, 1450, 1450, 1500, 1500, 1500, 1500});
+    _mockLink->emitVegaTelemetryBurst();
+    QTRY_VERIFY_WITH_TIMEOUT(telemetry->rcTelemetryValid() && (telemetry->rcRawCount() == 8), TestTimeout::mediumMs());
+
+    QVERIFY(calCtrl->startRadioCalibration());
+    _mockLink->emitVegaTelemetryBurst();
+    QTRY_VERIFY_WITH_TIMEOUT((telemetry->prearmMask() & 0x0008U) != 0U, TestTimeout::mediumMs());
+    QVERIFY2(
+        calCtrl->active(),
+        qPrintable(QStringLiteral(
+                       "Radio cal stopped unexpectedly: status='%1' err='%2' rcValid=%3 rcCount=%4 stale=%5 link=%6")
+                       .arg(calCtrl->statusText(), calCtrl->errorText())
+                       .arg(telemetry->rcTelemetryValid())
+                       .arg(telemetry->rcRawCount())
+                       .arg(telemetry->telemetryStale())
+                       .arg(telemetry->linkActive())));
+    QVERIFY(!calCtrl->radioRangeValid());
+    QVERIFY(!calCtrl->captureRadioTrimAndFinish());  // span < 400 us rejected
+
+    // Drive full stick extremes across CH1..CH4 then return to center trim
+    _mockLink->setVegaRcChannels({1020, 1010, 990, 1030, 1500, 1500, 1500, 1500});
+    _mockLink->emitVegaTelemetryBurst();
+    QTRY_VERIFY_WITH_TIMEOUT((telemetry->rcChannels().size() >= 4) && (telemetry->rcChannels().at(0).toInt() == 1020),
+                             TestTimeout::mediumMs());
+    QTRY_COMPARE_WITH_TIMEOUT(calCtrl->radioMinUs().at(0).toInt(), 1020, TestTimeout::mediumMs());
+
+    _mockLink->setVegaRcChannels({1980, 1990, 2000, 1970, 1500, 1500, 1500, 1500});
+    _mockLink->emitVegaTelemetryBurst();
+    QTRY_VERIFY_WITH_TIMEOUT(calCtrl->radioMaxUs().at(0).toInt() == 1980, TestTimeout::mediumMs());
+
+    _mockLink->setVegaRcChannels({1505, 1495, 1500, 1510, 1500, 1500, 1500, 1500});
+    _mockLink->emitVegaTelemetryBurst();
+    QTRY_VERIFY_WITH_TIMEOUT(calCtrl->radioTrimUs().at(0).toInt() == 1505, TestTimeout::mediumMs());
+    QVERIFY(calCtrl->radioRangeValid());
+    QVERIFY(calCtrl->captureRadioTrimAndFinish());
+    QTRY_COMPARE_WITH_TIMEOUT(ctrl->entryForName(QStringLiteral("RC1_MIN"))->confirmedValue(), 1020,
+                              TestTimeout::mediumMs());
+    QTRY_COMPARE_WITH_TIMEOUT(ctrl->entryForName(QStringLiteral("RC1_MAX"))->confirmedValue(), 1980,
+                              TestTimeout::mediumMs());
+    QTRY_VERIFY_WITH_TIMEOUT(!ctrl->writeInProgress(), TestTimeout::mediumMs());
+
+    // Cross-param guard: RC1_MAX - RC1_MIN < 400 us span must reject cleanly
+    QVERIFY(ctrl->applyParameterValue(QStringLiteral("RC1_MIN"), QStringLiteral("1350")));
+    QTRY_COMPARE_WITH_TIMEOUT(ctrl->entryForName(QStringLiteral("RC1_MIN"))->confirmedValue(), 1350,
+                              TestTimeout::mediumMs());
+    QTRY_VERIFY_WITH_TIMEOUT(!ctrl->writeInProgress(), TestTimeout::mediumMs());
+    QVERIFY(!ctrl->applyParameterValue(QStringLiteral("RC1_MAX"), QStringLiteral("1600")));
+    ctrl->revertDraft(QStringLiteral("RC1_MAX"));
+
+    // 5. Power Multimeter Divider Trim: BATT_ADC_FS_MV * (measured_V / reported_V)
+    _mockLink->setVegaBatteryVoltageMv(12000);
+    _mockLink->emitVegaTelemetryBurst();
+    QTRY_VERIFY_WITH_TIMEOUT(telemetry->batteryVoltageValid() && qAbs(telemetry->batteryVoltageV() - 12.0) < 0.05,
+                             TestTimeout::mediumMs());
+    // Default BATT_ADC_FS_MV=13200; measured=12.60 V over reported=12.00 V -> 13200 * 1.05 = 13860 mV
+    QCOMPARE(calCtrl->previewVoltageDividerFullScaleMv(12.60), 13860);
+    QVERIFY(calCtrl->applyVoltageDividerTrim(12.60));
+    QTRY_COMPARE_WITH_TIMEOUT(ctrl->entryForName(QStringLiteral("BATT_ADC_FS_MV"))->confirmedValue(), 13860,
+                              TestTimeout::mediumMs());
+    QTRY_VERIFY_WITH_TIMEOUT(!ctrl->writeInProgress(), TestTimeout::mediumMs());
+
+    // 6. Safety Failsafe & Circular Geofence params
+    QVERIFY(ctrl->applyParameterValue(QStringLiteral("FS_RC_MS"), QStringLiteral("1500")));
+    QTRY_COMPARE_WITH_TIMEOUT(ctrl->entryForName(QStringLiteral("FS_RC_MS"))->confirmedValue(), 1500,
+                              TestTimeout::mediumMs());
+    QTRY_VERIFY_WITH_TIMEOUT(!ctrl->writeInProgress(), TestTimeout::mediumMs());
+
+    QVERIFY(ctrl->applyParameterValue(QStringLiteral("FENCE_ENABLE"), QStringLiteral("1")));
+    QTRY_COMPARE_WITH_TIMEOUT(ctrl->entryForName(QStringLiteral("FENCE_ENABLE"))->confirmedValue(), 1,
+                              TestTimeout::mediumMs());
+    QTRY_VERIFY_WITH_TIMEOUT(!ctrl->writeInProgress(), TestTimeout::mediumMs());
+}
+
+void VEGAPluginTest::_testVegaPhase4MotorsArmingTuningLogsAndFlasher()
+{
+    _connectMockLink(MAV_AUTOPILOT_GENERIC, MockConfiguration::FailNone, MockConfiguration::OptionVegaAries);
+    QVERIFY(_vehicle);
+    QVERIFY(waitForParametersReady());
+
+    auto* const autoPilot = qobject_cast<VEGAAutoPilotPlugin*>(_vehicle->autopilotPlugin());
+    QVERIFY(autoPilot != nullptr);
+    VEGAParameterController* const paramCtrl = autoPilot->parameterController();
+    VEGACapabilityModel* const caps = autoPilot->capabilities();
+    VEGATelemetryModel* const telemetry = autoPilot->telemetry();
+    VEGAMotorController* const motorCtrl = autoPilot->motorController();
+    VEGATuningController* const tuningCtrl = autoPilot->tuningController();
+    VEGAOnboardLogController* const logCtrl = autoPilot->onboardLogController();
+    VEGAFlasherController* const flasherCtrl = autoPilot->flasherController();
+    QVERIFY(paramCtrl && caps && telemetry && motorCtrl && tuningCtrl && logCtrl && flasherCtrl);
+
+    // 1. AUTOPILOT_VERSION advertises FLIGHT_TERMINATION (2048 -> 0x2680D) and PID_SUPPORTED == 1
+    QCOMPARE(paramCtrl->loadedCount(), 168);
+    QVERIFY(caps->flightTerminationSupported());
+    QVERIFY(tuningCtrl->pidSupported());
+    QCOMPARE(caps->tuningState(), VEGACapabilityModel::CapabilityState::Available);
+    QVERIFY(motorCtrl->pwmOperational());
+    QVERIFY(!motorCtrl->motorEnable());
+    QVERIFY(!motorCtrl->propConfirmed());
+    QVERIFY(!motorCtrl->canTestMotors());
+
+    // 2. Motor test triple-interlock & auto-reset on exit / arming
+    QVERIFY(!motorCtrl->runMotorTest(1));  // Blocked: prop not confirmed & MOTOR_ENABLE = 0
+    motorCtrl->setPropConfirmed(true);
+    QVERIFY(motorCtrl->propConfirmed());
+    QVERIFY(!motorCtrl->canTestMotors());  // Still blocked because MOTOR_ENABLE = 0
+
+    QVERIFY(paramCtrl->applyParameterValue(QStringLiteral("MOTOR_ENABLE"), QStringLiteral("1")));
+    QTRY_COMPARE_WITH_TIMEOUT(paramCtrl->entryForName(QStringLiteral("MOTOR_ENABLE"))->confirmedValue(), 1,
+                              TestTimeout::mediumMs());
+    QTRY_VERIFY_WITH_TIMEOUT(!paramCtrl->writeInProgress(), TestTimeout::mediumMs());
+    QTRY_VERIFY_WITH_TIMEOUT(motorCtrl->canTestMotors(), TestTimeout::mediumMs());
+
+    // Run single motor test + sequence test + verify SERVO_OUTPUT_RAW feedback
+    motorCtrl->setTestPercent(15);
+    motorCtrl->setTestSeconds(2);
+    QSignalSpy cmdSpy(_vehicle, &Vehicle::mavCommandResult);
+    QVERIFY(motorCtrl->runMotorTest(1));
+    QTRY_VERIFY_WITH_TIMEOUT(cmdSpy.count() >= 1, TestTimeout::mediumMs());
+    QCOMPARE(cmdSpy.last().at(2).toInt(), static_cast<int>(MAV_CMD_DO_MOTOR_TEST));
+    QCOMPARE(cmdSpy.last().at(3).toInt(), static_cast<int>(MAV_RESULT_ACCEPTED));
+    QTRY_VERIFY_WITH_TIMEOUT(telemetry->servoTelemetryValid() && (telemetry->servoOutputs().at(0).toInt() > 1100),
+                             TestTimeout::mediumMs());
+
+    cmdSpy.clear();
+    QVERIFY(motorCtrl->runSequenceTest());
+    QTRY_VERIFY_WITH_TIMEOUT(cmdSpy.count() >= 1, TestTimeout::mediumMs());
+    QCOMPARE(cmdSpy.last().at(3).toInt(), static_cast<int>(MAV_RESULT_ACCEPTED));
+
+    // Direct 209 exceeding MOT_TEST_MAX_PCT (20%) must reject
+    cmdSpy.clear();
+    _vehicle->sendMavCommand(_vehicle->defaultComponentId(), MAV_CMD_DO_MOTOR_TEST, false, 1.0f, 0.0f, 25.0f, 1.0f);
+    QTRY_VERIFY_WITH_TIMEOUT(cmdSpy.count() >= 1, TestTimeout::mediumMs());
+    QCOMPARE(cmdSpy.last().at(3).toInt(), static_cast<int>(MAV_RESULT_DENIED));
+
+    motorCtrl->stopAllMotors();
+    QTRY_VERIFY_WITH_TIMEOUT(_mockLink->vegaMotorTestActiveMask() == 0, TestTimeout::mediumMs());
+
+    // Exit Motors page auto-resets propConfirmed -> false
+    motorCtrl->onPageDeactivated();
+    QVERIFY(!motorCtrl->propConfirmed());
+    QVERIFY(!motorCtrl->canTestMotors());
+
+    // 3. Arming, Force-Arm (21196), Flight Commands (22/21/20), Abort/Flight Termination (185), SetCurrent (#41)
+    cmdSpy.clear();
+    _vehicle->sendMavCommand(_vehicle->defaultComponentId(), MAV_CMD_COMPONENT_ARM_DISARM, false, 1.0f, 0.0f);
+    QTRY_VERIFY_WITH_TIMEOUT(cmdSpy.count() >= 1, TestTimeout::mediumMs());
+    QCOMPARE(cmdSpy.last().at(3).toInt(), static_cast<int>(MAV_RESULT_DENIED));  // FLIGHT_UNLOCK=0 & PREARM_MSK != 0
+
+    // Reconfirm prop-off before testing armed auto-reset
+    motorCtrl->setPropConfirmed(true);
+    QVERIFY(motorCtrl->propConfirmed());
+
+    // Force-Arm bypasses prearm mask (21196)
+    cmdSpy.clear();
+    _vehicle->sendMavCommand(_vehicle->defaultComponentId(), MAV_CMD_COMPONENT_ARM_DISARM, false, 1.0f, 21196.0f);
+    QTRY_VERIFY_WITH_TIMEOUT(cmdSpy.count() >= 1, TestTimeout::mediumMs());
+    QCOMPARE(cmdSpy.last().at(3).toInt(), static_cast<int>(MAV_RESULT_ACCEPTED));
+    QTRY_VERIFY_WITH_TIMEOUT(_vehicle->armed(), TestTimeout::mediumMs());
+    QTRY_VERIFY_WITH_TIMEOUT(!motorCtrl->propConfirmed(), TestTimeout::mediumMs());  // Auto-reset on arming
+
+    // Emergency Flight Termination (185) disarms and cuts PWMs
+    cmdSpy.clear();
+    _vehicle->sendMavCommand(_vehicle->defaultComponentId(), MAV_CMD_DO_FLIGHTTERMINATION, false, 1.0f);
+    QTRY_VERIFY_WITH_TIMEOUT(cmdSpy.count() >= 1, TestTimeout::mediumMs());
+    QCOMPARE(cmdSpy.last().at(3).toInt(), static_cast<int>(MAV_RESULT_ACCEPTED));
+    QTRY_VERIFY_WITH_TIMEOUT(!_vehicle->armed(), TestTimeout::mediumMs());
+
+    // Normal Arm with FLIGHT_UNLOCK = 1 and PREARM_MSK = 0x0000 -> Takeoff (22), Land (21), RTL (20)
+    _mockLink->setVegaGnssFix(GPS_FIX_TYPE_3D_FIX, 12, 12.9716, 77.5946, 920.0, 0.5);
+    _mockLink->setVegaPrearmFailMask(0U);
+    QVERIFY(paramCtrl->applyParameterValue(QStringLiteral("FLIGHT_UNLOCK"), QStringLiteral("1")));
+    QTRY_COMPARE_WITH_TIMEOUT(paramCtrl->entryForName(QStringLiteral("FLIGHT_UNLOCK"))->confirmedValue(), 1,
+                              TestTimeout::mediumMs());
+    QTRY_VERIFY_WITH_TIMEOUT(!paramCtrl->writeInProgress(), TestTimeout::mediumMs());
+    _mockLink->emitVegaTelemetryBurst();
+    QTRY_COMPARE_WITH_TIMEOUT(telemetry->prearmMask(), 0U, TestTimeout::mediumMs());
+
+    cmdSpy.clear();
+    _vehicle->sendMavCommand(_vehicle->defaultComponentId(), MAV_CMD_COMPONENT_ARM_DISARM, false, 1.0f, 0.0f);
+    QTRY_VERIFY_WITH_TIMEOUT(cmdSpy.count() >= 1, TestTimeout::mediumMs());
+    QCOMPARE(cmdSpy.last().at(3).toInt(), static_cast<int>(MAV_RESULT_ACCEPTED));
+    QTRY_VERIFY_WITH_TIMEOUT(_vehicle->armed(), TestTimeout::mediumMs());
+
+    cmdSpy.clear();
+    _vehicle->guidedModeTakeoff(3.0);
+    QTRY_COMPARE_WITH_TIMEOUT(_vehicle->flightMode(), QStringLiteral("Takeoff"), TestTimeout::mediumMs());
+
+    _vehicle->guidedModeRTL(false);
+    QTRY_COMPARE_WITH_TIMEOUT(_vehicle->flightMode(), QStringLiteral("RTL"), TestTimeout::mediumMs());
+
+    _vehicle->guidedModeLand();
+    QTRY_COMPARE_WITH_TIMEOUT(_vehicle->flightMode(), QStringLiteral("Land"), TestTimeout::mediumMs());
+
+    _vehicle->sendMavCommand(_vehicle->defaultComponentId(), MAV_CMD_COMPONENT_ARM_DISARM, false, 0.0f, 0.0f);
+    QTRY_VERIFY_WITH_TIMEOUT(!_vehicle->armed(), TestTimeout::mediumMs());
+
+    // Mission upload + MISSION_SET_CURRENT (#41) (item 0 is skipped home when sendHomePositionToVehicle() is false;
+    // PlanManager owns the MissionItem pointers passed to writeMissionItems).
+    QList<MissionItem*> uploadItems;
+    uploadItems.append(new MissionItem(0, MAV_CMD_NAV_WAYPOINT, MAV_FRAME_GLOBAL_RELATIVE_ALT, 0, 0, 0, 0, 12.9710,
+                                       77.5940, 0.0, true, false, _vehicle));
+    uploadItems.append(new MissionItem(1, MAV_CMD_NAV_WAYPOINT, MAV_FRAME_GLOBAL_RELATIVE_ALT, 0, 0, 0, 0, 12.9716,
+                                       77.5946, 20.0, true, false, _vehicle));
+    uploadItems.append(new MissionItem(2, MAV_CMD_NAV_WAYPOINT, MAV_FRAME_GLOBAL_RELATIVE_ALT, 0, 0, 0, 0, 12.9726,
+                                       77.5956, 25.0, true, false, _vehicle));
+    QSignalSpy missionSentSpy(_vehicle->missionManager(), &MissionManager::sendComplete);
+    _vehicle->missionManager()->writeMissionItems(uploadItems);
+    QTRY_VERIFY_WITH_TIMEOUT(missionSentSpy.count() >= 1, TestTimeout::longMs());
+    QVERIFY(!missionSentSpy.last().at(0).toBool());
+
+    // Vehicle::setCurrentMissionSequence decrements seq by 1 when sendHomePositionToVehicle() is false,
+    // so UI index 2 targets MAVLink mission sequence 1.
+    _vehicle->setCurrentMissionSequence(2);
+    QTRY_COMPARE_WITH_TIMEOUT(_vehicle->missionManager()->currentIndex(), 1, TestTimeout::mediumMs());
+
+    // 4. Tuning: On-demand #83 stream, commit-on-apply + Undo Last Tune, stop stream on exit
+    tuningCtrl->onPageActivated();
+    QTRY_VERIFY_WITH_TIMEOUT(_mockLink->vegaAttitudeTargetStreamEnabled(), TestTimeout::mediumMs());
+    _mockLink->setVegaRateSetpointsDegS(45.0f, -15.0f, 5.0f);
+    _mockLink->emitVegaTelemetryBurst();
+    QTRY_VERIFY_WITH_TIMEOUT(tuningCtrl->setpointActive() && (tuningCtrl->sampleCount() >= 1), TestTimeout::mediumMs());
+    QVERIFY(qAbs(telemetry->rateSetpointRollDegS() - 45.0) < 0.2);
+
+    QVERIFY(tuningCtrl->commitParameter(QStringLiteral("PID_ROLL_KP_MP"), 42));
+    QTRY_COMPARE_WITH_TIMEOUT(paramCtrl->entryForName(QStringLiteral("PID_ROLL_KP_MP"))->confirmedValue(), 42,
+                              TestTimeout::mediumMs());
+    QTRY_VERIFY_WITH_TIMEOUT(!paramCtrl->writeInProgress(), TestTimeout::mediumMs());
+    QVERIFY(tuningCtrl->canUndo());
+
+    QVERIFY(tuningCtrl->undoLastTune());
+    QTRY_COMPARE_WITH_TIMEOUT(paramCtrl->entryForName(QStringLiteral("PID_ROLL_KP_MP"))->confirmedValue(), 10,
+                              TestTimeout::mediumMs());
+    QTRY_VERIFY_WITH_TIMEOUT(!paramCtrl->writeInProgress(), TestTimeout::mediumMs());
+
+    tuningCtrl->onPageDeactivated();
+    QTRY_VERIFY_WITH_TIMEOUT(!_mockLink->vegaAttitudeTargetStreamEnabled(), TestTimeout::mediumMs());
+
+    // 5. MicroSD Onboard Logs (#117..#122)
+    QVERIFY(!logCtrl->sdDetected());
+    QVERIFY(logCtrl->refreshLogs());
+    QTRY_VERIFY_WITH_TIMEOUT(!logCtrl->requestingList(), TestTimeout::mediumMs());
+    QCOMPARE(logCtrl->logCount(), 0);
+
+    _mockLink->setVegaSdStatus(1);
+    _mockLink->emitVegaTelemetryBurst();
+    QTRY_VERIFY_WITH_TIMEOUT(logCtrl->sdDetected(), TestTimeout::mediumMs());
+    QVERIFY(logCtrl->refreshLogs());
+    QTRY_VERIFY_WITH_TIMEOUT(!logCtrl->requestingList() && (logCtrl->logCount() == 1), TestTimeout::mediumMs());
+
+    QTemporaryDir tempLogDir;
+    QVERIFY(tempLogDir.isValid());
+    QVERIFY(logCtrl->downloadLog(0, tempLogDir.path()));
+    QTRY_VERIFY_WITH_TIMEOUT(!logCtrl->downloading() && !logCtrl->lastSavedPath().isEmpty(), TestTimeout::longMs());
+    QFile downloadedLog(logCtrl->lastSavedPath());
+    QVERIFY(downloadedLog.exists());
+    QCOMPARE(downloadedLog.size(), 1000);
+
+    QVERIFY(logCtrl->eraseAllLogs());
+    QTRY_VERIFY_WITH_TIMEOUT(!logCtrl->requestingList() && (logCtrl->logCount() == 0), TestTimeout::mediumMs());
+
+    // 6. VEGAFlasherController: VBL2 packing/verification, size guard, MicroSD export, Reboot (246 p1=3)
+    VEGAFlasherController::Vbl2Metadata oversizedMeta;
+    const QByteArray tooLarge(VEGAFlasherController::VBL2_MAX_PAYLOAD_BYTES + 1, 'X');
+    QVERIFY(VEGAFlasherController::packVbl2(tooLarge, 0x00020000U, &oversizedMeta).isEmpty());
+    QVERIFY(!oversizedMeta.valid);
+
+    QTemporaryDir tempFlashDir;
+    QVERIFY(tempFlashDir.isValid());
+    const QString rawBinPath = tempFlashDir.filePath(QStringLiteral("test_app.bin"));
+    {
+        QFile rawFile(rawBinPath);
+        QVERIFY(rawFile.open(QIODevice::WriteOnly));
+        const QByteArray samplePayload(4096, 'V');
+        QCOMPARE(rawFile.write(samplePayload), samplePayload.size());
+    }
+    QVERIFY(flasherCtrl->inspectFirmwareFile(rawBinPath));
+    QVERIFY(flasherCtrl->imageValid());
+    QVERIFY(!flasherCtrl->alreadyVbl2());
+    QCOMPARE(flasherCtrl->payloadSizeBytes(), 4096);
+    QVERIFY(!flasherCtrl->payloadCrc32Hex().isEmpty());
+    QCOMPARE(flasherCtrl->payloadSha256Hex().size(), 64);
+
+    const QString sdMountDir = tempFlashDir.filePath(QStringLiteral("sd_root"));
+    QVERIFY(QDir().mkpath(sdMountDir));
+    QVERIFY(flasherCtrl->stageToMicroSd(sdMountDir, true));
+    const QString stagedFwPath = sdMountDir + QStringLiteral("/VEGA/FIRMWARE.BIN");
+    QVERIFY(QFile::exists(stagedFwPath));
+    QVERIFY(QFile::exists(sdMountDir + QStringLiteral("/VEGA/FLASH.REQ")));
+
+    QFile stagedFile(stagedFwPath);
+    QVERIFY(stagedFile.open(QIODevice::ReadOnly));
+    const QByteArray stagedBytes = stagedFile.readAll();
+    QCOMPARE(stagedBytes.size(), VEGAFlasherController::VBL2_HEADER_SIZE + 4096);
+    VEGAFlasherController::Vbl2Metadata verifiedMeta;
+    QVERIFY(VEGAFlasherController::verifyVbl2(stagedBytes, &verifiedMeta));
+    QVERIFY(verifiedMeta.valid);
+    QCOMPARE(verifiedMeta.length, 4096U);
+
+    // Inspect already-VBL2-wrapped file cleanly
+    QVERIFY(flasherCtrl->inspectFirmwareFile(stagedFwPath));
+    QVERIFY(flasherCtrl->imageValid());
+    QVERIFY(flasherCtrl->alreadyVbl2());
+
+    // Reboot to Bootloader (246 p1=3)
+    QVERIFY(flasherCtrl->canReboot());
+    cmdSpy.clear();
+    QVERIFY(flasherCtrl->rebootVehicle(true));
+    QTRY_VERIFY_WITH_TIMEOUT(cmdSpy.count() >= 1, TestTimeout::mediumMs());
+    QCOMPARE(cmdSpy.last().at(2).toInt(), static_cast<int>(MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN));
+    QCOMPARE(cmdSpy.last().at(3).toInt(), static_cast<int>(MAV_RESULT_ACCEPTED));
+    QCOMPARE(_mockLink->lastVegaRebootMode(), 3);
 }

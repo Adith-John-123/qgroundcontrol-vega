@@ -20,8 +20,19 @@ Item {
                                                 : null)
     readonly property var _selectedEntry: _controller ? _controller.selectedEntry : null
     readonly property bool _hasController: _controller !== null
-    readonly property bool _splitSideBySide: root.width >= ScreenTools.defaultFontPixelWidth * 84
+    readonly property bool _splitSideBySide: root.width >= ScreenTools.defaultFontPixelWidth * 70
     readonly property bool _compactFilters: root.width < ScreenTools.defaultFontPixelWidth * 105
+    readonly property bool _flashActive: _hasController && !_controller.calVolatile
+
+    function _storageStateColor(entry) {
+        if (!entry || entry.readOnly) {
+            return VEGATheme.muted
+        }
+        if (entry.dirty || entry.rebootPending || entry.flashDirty) {
+            return VEGATheme.warningText
+        }
+        return VEGATheme.textSecondary
+    }
 
     function _writeStateColor(state) {
         switch (state) {
@@ -101,6 +112,48 @@ Item {
                     }
                     labelOverride: root._hasController ? root._controller.readStateLabel : qsTr("Unavailable")
                 }
+            }
+
+            Flow {
+                Layout.fillWidth: true
+                spacing: VEGATheme.controlGap
+
+                QGCButton {
+                    objectName: "vegaParams_saveFlashButton"
+                    primary: root._hasController && root._controller.canSaveToFlash
+                    text: (root._hasController && root._controller.storageOperationInProgress)
+                              ? qsTr("Saving...")
+                              : qsTr("Save to Flash")
+                    enabled: root._hasController && root._controller.canSaveToFlash
+                    onClicked: {
+                        if (root._controller) {
+                            root._controller.saveParametersToFlash()
+                        }
+                    }
+                }
+
+                QGCButton {
+                    objectName: "vegaParams_resetDefaultsButton"
+                    text: qsTr("Reset Defaults")
+                    enabled: root._hasController && root.activeVehicle !== null && !root.activeVehicle.armed &&
+                             !root._controller.writeInProgress && !root._controller.storageOperationInProgress
+                    onClicked: resetDefaultsPopup.open()
+                }
+
+                QGCButton {
+                    objectName: "vegaParams_exportButton"
+                    text: qsTr("Export...")
+                    enabled: root._hasController && root._controller.loadedCount > 0
+                    onClicked: exportParamDialog.openForSave()
+                }
+
+                QGCButton {
+                    objectName: "vegaParams_importButton"
+                    text: qsTr("Import...")
+                    enabled: root._hasController && root.activeVehicle !== null && !root.activeVehicle.armed &&
+                             !root._controller.writeInProgress && !root._controller.storageOperationInProgress
+                    onClicked: importParamDialog.openForLoad()
+                }
 
                 QGCButton {
                     objectName: "vegaParams_refreshButton"
@@ -109,7 +162,8 @@ Item {
                             root._controller.readState === VEGAParameterController.ReadState.PartialMissing))
                               ? qsTr("Retry Read")
                               : qsTr("Refresh")
-                    enabled: root._hasController && !root._controller.writeInProgress
+                    enabled: root._hasController && !root._controller.writeInProgress &&
+                             !root._controller.storageOperationInProgress
                     onClicked: {
                         if (root._controller) {
                             root._controller.refreshParameters()
@@ -125,12 +179,18 @@ Item {
             }
         }
 
-        // Permanent RAM-only truth banner
+        // Storage state banner
         VEGAPhaseNoticeBanner {
             objectName: "vegaParams_ramWarningBanner"
             Layout.fillWidth: true
-            title: qsTr("RAM-Only Parameter Storage (Volatile)")
-            message: qsTr("VEGA ARIES stores parameters in RAM only. Confirmed writes take effect immediately in active RAM but will NOT survive a board reboot. Non-volatile flash save is not implemented.")
+            title: root._flashActive
+                       ? qsTr("A/B U5 Flash Storage Active (STOR_SEQ %1)").arg(root._controller.storSeq)
+                       : qsTr("RAM-Only Parameter Storage (Volatile Fallback)")
+            message: root._flashActive
+                         ? qsTr("Changes write to active RAM first (%1 dirty in RAM, %2 reboot-required). Click Save to Flash (MAV_CMD_PREFLIGHT_STORAGE) to persist across reboot.")
+                               .arg(root._controller.flashDirtyCount)
+                               .arg(root._controller.rebootRequiredCount)
+                         : qsTr("U5 flash is unavailable or inactive (CAL_VOLATILE = 1). Confirmed writes take effect in active RAM and will reset on reboot.")
         }
 
         // Dynamic operation status banner
@@ -267,7 +327,7 @@ Item {
                         objectName: "vegaParams_stateFilter"
                         visible: !root._compactFilters
                         Layout.preferredWidth: ScreenTools.defaultFontPixelWidth * 15
-                        model: ["All", "Modified", "Pending / Failed", "Missing"]
+                        model: ["All", "Modified", "Flash Dirty", "Reboot Required", "Pending / Failed", "Missing"]
                         currentIndex: root._hasController ? Math.max(0, model.indexOf(root._controller.stateFilter)) : 0
                         onActivated: function(index) {
                             if (root._controller) {
@@ -327,7 +387,7 @@ Item {
 
                     QGCComboBox {
                         width: ScreenTools.defaultFontPixelWidth * 15
-                        model: ["All", "Modified", "Pending / Failed", "Missing"]
+                        model: ["All", "Modified", "Flash Dirty", "Reboot Required", "Pending / Failed", "Missing"]
                         currentIndex: stateCombo.currentIndex
                         onActivated: function(index) {
                             if (root._controller) {
@@ -352,7 +412,7 @@ Item {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.preferredWidth: root._splitSideBySide ? Math.round(root.width * 0.52) : -1
-                Layout.minimumHeight: root._splitSideBySide ? 0 : ScreenTools.defaultFontPixelHeight * 14
+                Layout.minimumHeight: root._splitSideBySide ? 0 : ScreenTools.defaultFontPixelHeight * 9
                 color: VEGATheme.bgSecondary
                 border.width: 1
                 border.color: VEGATheme.borderSubtle
@@ -463,6 +523,16 @@ Item {
                                         }
 
                                         QGCLabel {
+                                            visible: !rowDelegate.entry.readOnly &&
+                                                     (rowDelegate.entry.storageStateLabel !== "" &&
+                                                      rowDelegate.entry.storageStateLabel !== "RAM-Only")
+                                            text: rowDelegate.entry.storageStateLabel
+                                            color: root._storageStateColor(rowDelegate.entry)
+                                            font.pointSize: ScreenTools.smallFontPointSize * 0.92
+                                            font.bold: rowDelegate.entry.flashDirty || rowDelegate.entry.rebootPending
+                                        }
+
+                                        QGCLabel {
                                             visible: rowDelegate.entry.dirty ||
                                                      rowDelegate.entry.writeState !== VEGAParameterController.WriteState.Loaded
                                             text: rowDelegate.entry.writeStateLabel
@@ -507,7 +577,7 @@ Item {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.preferredWidth: root._splitSideBySide ? Math.round(root.width * 0.48) : -1
-                Layout.minimumHeight: root._splitSideBySide ? 0 : ScreenTools.defaultFontPixelHeight * 16
+                Layout.minimumHeight: root._splitSideBySide ? 0 : ScreenTools.defaultFontPixelHeight * 11
                 color: VEGATheme.bgSecondary
                 border.width: 1
                 border.color: VEGATheme.borderSubtle
@@ -576,6 +646,19 @@ Item {
                             detail: root._selectedEntry && !root._selectedEntry.presentOnVehicle
                                         ? qsTr("Not yet received from vehicle")
                                         : qsTr("Confirmed via MAVLink PARAM_VALUE")
+                            labelColumnWidth: Math.round(ScreenTools.defaultFontPixelWidth * 19)
+                            showDivider: true
+                        }
+
+                        VEGAKeyValueRow {
+                            label: qsTr("Flash Baseline / Storage State")
+                            value: root._selectedEntry
+                                       ? qsTr("%1 · Flash %2").arg(root._selectedEntry.storageStateLabel).arg(root._selectedEntry.flashValue)
+                                       : ""
+                            valueColor: root._storageStateColor(root._selectedEntry)
+                            detail: (root._selectedEntry && root._selectedEntry.rebootRequired)
+                                        ? qsTr("Boot-latched parameter: reboot vehicle after saving to activate")
+                                        : qsTr("Last confirmed flash baseline in U5 store")
                             labelColumnWidth: Math.round(ScreenTools.defaultFontPixelWidth * 19)
                             showDivider: true
                         }
@@ -769,6 +852,223 @@ Item {
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    QGCFileDialog {
+        id: exportParamDialog
+        title: qsTr("Export VEGA Parameters")
+        nameFilters: [qsTr("VEGA Parameters (*.params)"), qsTr("JSON Parameters (*.json)"), qsTr("All Files (*)")]
+        onAcceptedForSave: (file) => {
+            if (root._controller) {
+                root._controller.exportParametersToFile(file)
+            }
+            close()
+        }
+    }
+
+    QGCFileDialog {
+        id: importParamDialog
+        title: qsTr("Import VEGA Parameters")
+        nameFilters: [qsTr("Parameter Files (*.params *.json)"), qsTr("All Files (*)")]
+        onAcceptedForLoad: (file) => {
+            if (root._controller) {
+                root._controller.previewImportFromFile(file)
+                importDiffPopup.open()
+            }
+            close()
+        }
+    }
+
+    Popup {
+        id: resetDefaultsPopup
+        objectName: "vegaParams_resetDefaultsPopup"
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(root.width * 0.85, ScreenTools.defaultFontPixelWidth * 48)
+        padding: VEGATheme.cardPadding
+        background: Rectangle {
+            color: VEGATheme.bgSecondary
+            border.width: 1
+            border.color: VEGATheme.borderSubtle
+            radius: ScreenTools.defaultBorderRadius * 2
+        }
+
+        ColumnLayout {
+            width: parent.width
+            spacing: VEGATheme.cardBodySpacing
+
+            QGCLabel {
+                Layout.fillWidth: true
+                text: qsTr("Reset RAM Parameters to Firmware Defaults?")
+                color: VEGATheme.textPrimary
+                font.bold: true
+                wrapMode: Text.WordWrap
+            }
+
+            QGCLabel {
+                Layout.fillWidth: true
+                text: qsTr("Sends MAV_CMD_PREFLIGHT_STORAGE (param1 = 2) to restore compiled defaults in RAM without erasing U5 flash. Click Save to Flash afterward if you want to overwrite stored flash.")
+                color: VEGATheme.textSecondary
+                font.pointSize: ScreenTools.smallFontPointSize
+                wrapMode: Text.WordWrap
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: VEGATheme.controlGap
+
+                Item { Layout.fillWidth: true }
+
+                QGCButton {
+                    text: qsTr("Cancel")
+                    onClicked: resetDefaultsPopup.close()
+                }
+
+                QGCButton {
+                    objectName: "vegaParams_confirmResetButton"
+                    primary: true
+                    text: qsTr("Reset Defaults")
+                    onClicked: {
+                        resetDefaultsPopup.close()
+                        if (root._controller) {
+                            root._controller.resetParametersToDefaults()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Popup {
+        id: importDiffPopup
+        objectName: "vegaParams_importDiffPopup"
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(root.width * 0.9, ScreenTools.defaultFontPixelWidth * 68)
+        height: Math.min(root.height * 0.82, ScreenTools.defaultFontPixelHeight * 32)
+        padding: VEGATheme.cardPadding
+        background: Rectangle {
+            color: VEGATheme.bgSecondary
+            border.width: 1
+            border.color: VEGATheme.borderSubtle
+            radius: ScreenTools.defaultBorderRadius * 2
+        }
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: VEGATheme.cardBodySpacing
+
+            QGCLabel {
+                Layout.fillWidth: true
+                text: qsTr("Parameter Import Diff Preview")
+                color: VEGATheme.textPrimary
+                font.bold: true
+                font.pointSize: ScreenTools.largeFontPointSize * 0.9
+            }
+
+            QGCLabel {
+                objectName: "vegaParams_importSummaryLabel"
+                Layout.fillWidth: true
+                text: root._hasController ? root._controller.importSummary : ""
+                color: VEGATheme.textSecondary
+                font.pointSize: ScreenTools.smallFontPointSize
+                wrapMode: Text.WordWrap
+            }
+
+            ListView {
+                objectName: "vegaParams_importDiffList"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                spacing: VEGATheme.rowSpacing
+                model: root._hasController ? root._controller.importPreviewItems : []
+
+                delegate: Rectangle {
+                    id: diffRow
+                    required property var modelData
+                    required property int index
+                    width: ListView.view ? ListView.view.width : 0
+                    implicitHeight: diffInner.implicitHeight + VEGATheme.cardHeaderPaddingV
+                    color: VEGATheme.bgElevated
+                    border.width: 1
+                    border.color: diffRow.modelData.valid ? VEGATheme.borderDivider : VEGATheme.errorText
+                    radius: ScreenTools.defaultBorderRadius
+
+                    RowLayout {
+                        id: diffInner
+                        anchors.fill: parent
+                        anchors.margins: VEGATheme.rowPaddingV
+                        spacing: VEGATheme.controlGap
+
+                        QGCCheckBox {
+                            enabled: diffRow.modelData.valid
+                            checked: diffRow.modelData.selected
+                            onClicked: {
+                                if (root._controller) {
+                                    root._controller.setImportItemSelected(diffRow.index, checked)
+                                }
+                            }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+
+                            QGCLabel {
+                                Layout.fillWidth: true
+                                text: qsTr("%1: %2 → %3")
+                                          .arg(diffRow.modelData.name)
+                                          .arg(diffRow.modelData.currentDisplay)
+                                          .arg(diffRow.modelData.targetDisplay)
+                                color: diffRow.modelData.valid ? VEGATheme.textPrimary : VEGATheme.errorText
+                                font.bold: true
+                                wrapMode: Text.WordWrap
+                            }
+
+                            QGCLabel {
+                                visible: !diffRow.modelData.valid && diffRow.modelData.error !== ""
+                                Layout.fillWidth: true
+                                text: diffRow.modelData.error
+                                color: VEGATheme.errorText
+                                font.pointSize: ScreenTools.smallFontPointSize
+                                wrapMode: Text.WordWrap
+                            }
+                        }
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: VEGATheme.controlGap
+
+                Item { Layout.fillWidth: true }
+
+                QGCButton {
+                    text: qsTr("Cancel")
+                    onClicked: {
+                        importDiffPopup.close()
+                        if (root._controller) {
+                            root._controller.clearImportPreview()
+                        }
+                    }
+                }
+
+                QGCButton {
+                    objectName: "vegaParams_applyImportButton"
+                    primary: true
+                    text: qsTr("Apply Valid Changes")
+                    enabled: root._hasController && root._controller.importValidCount > 0 &&
+                             !root._controller.writeInProgress
+                    onClicked: {
+                        importDiffPopup.close()
+                        if (root._controller) {
+                            root._controller.applyImportedParameters()
                         }
                     }
                 }

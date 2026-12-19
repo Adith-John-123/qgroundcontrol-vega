@@ -31,6 +31,10 @@ QtObject {
     readonly property color accent: palette.accent
     readonly property color accentSubtle: palette.accentSubtle
     readonly property color selectionSubtle: palette.accentSubtle
+    readonly property color warningText: palette.warningText
+    readonly property color errorText: palette.errorText
+    readonly property color warningIndicator: palette.warningIndicator
+    readonly property color indicatorText: palette.indicatorText
 
     // Consistent layout and spacing tokens
     readonly property real pageMarginH: Math.round(ScreenTools.defaultFontPixelWidth * 1.6)

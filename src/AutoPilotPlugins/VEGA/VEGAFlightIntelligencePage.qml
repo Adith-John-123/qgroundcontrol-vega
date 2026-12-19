@@ -1,4 +1,7 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Layouts
 
 import QGroundControl
@@ -11,18 +14,25 @@ VEGAPageShell {
     property var activeVehicle: null
     property var capabilities: null
     property var telemetry: null
+    property var onboardLogController: null
 
     readonly property var _plugin: activeVehicle ? activeVehicle.autopilotPlugin : null
     readonly property var analytics: (_plugin && _plugin.analytics) ? _plugin.analytics : null
     readonly property var diagnostics: (_plugin && _plugin.diagnostics) ? _plugin.diagnostics : null
     readonly property var logAnalyzer: (_plugin && _plugin.logAnalyzer) ? _plugin.logAnalyzer : null
+    readonly property var sdLogs: root.onboardLogController
+                                      ? root.onboardLogController
+                                      : (_plugin && _plugin.onboardLogController ? _plugin.onboardLogController : null)
 
     readonly property bool _linkLive: telemetry !== null && telemetry.linkActive
     readonly property bool _logAnalyzed: logAnalyzer !== null && logAnalyzer.analysisComplete
 
     function _severityColor(severity) {
-        if (severity >= 1) {
-            return VEGATheme.accent
+        if (severity >= 2) {
+            return VEGATheme.errorText
+        }
+        if (severity === 1) {
+            return VEGATheme.warningText
         }
         return VEGATheme.textSecondary
     }
@@ -315,10 +325,244 @@ VEGAPageShell {
         VEGAKeyValueRow {
             objectName: "vegaIntel_unavailableRow"
             label: qsTr("Explicitly Unavailable Measurements")
-            value: qsTr("Airspeed · Battery current · State of charge · Magnetometer · IMU/compass calibration results")
+            value: qsTr("Airspeed · Battery current · State of charge · Magnetometer · Onboard MicroSD logging · Calibration results")
             valueColor: VEGATheme.muted
-            detail: qsTr("VFR_HUD is not emitted, SYS_STATUS sends current -1 / remaining 255, and VEGA firmware exposes no magnetometer or calibration result message")
+            detail: qsTr("VFR_HUD is not emitted, SYS_STATUS sends current -1 / remaining 255, and VEGA Phase 1 exposes no magnetometer, MicroSD flight log stream, or calibration result message")
             showDivider: false
+        }
+    }
+
+    // 3b. Scheduler Timing, Fault Counters, Link & Logging Status
+    VEGACard {
+        objectName: "vegaIntel_runtimeCard"
+        Layout.fillWidth: true
+        title: qsTr("Scheduler, Fault Counters & Logging")
+        subtitle: qsTr("Measured CPU/loop telemetry, SYS_STATUS errors_count1..4, host MAVLink seq-gap loss, and .tlog / MicroSD status")
+
+        VEGAKeyValueRow {
+            objectName: "vegaIntel_cpuTimingRow"
+            label: qsTr("CPU / Memory / Stack")
+            value: {
+                if (!root.telemetry || !root._linkLive) {
+                    return qsTr("Unavailable")
+                }
+                const cpu = root.telemetry.cpuPctValid ? qsTr("%1%").arg(root.telemetry.cpuPct.toFixed(1)) : qsTr("--")
+                const peak = root.telemetry.cpuPeakPctValid ? qsTr("peak %1%").arg(root.telemetry.cpuPeakPct.toFixed(1)) : qsTr("peak --")
+                const ram = root.telemetry.ramPctValid ? qsTr("RAM %1%").arg(root.telemetry.ramPct.toFixed(1)) : qsTr("RAM --")
+                const brdTemp = root.telemetry.boardTempValid ? qsTr(" · %1 °C").arg(root.telemetry.boardTempC.toFixed(1)) : ""
+                return qsTr("%1 (%2) · %3%4").arg(cpu).arg(peak).arg(ram).arg(brdTemp)
+            }
+            detail: (root.telemetry && root._linkLive && root.telemetry.stackPeakValid)
+                        ? qsTr("Stack peak %1 B").arg(root.telemetry.stackPeakBytes.toFixed(0))
+                        : qsTr("Measured from CPU_PCT, CPU_PEAK, RAM_PCT, STK_PEAK, TMP_BRD")
+            showDivider: true
+        }
+
+        VEGAKeyValueRow {
+            objectName: "vegaIntel_loopTimingRow"
+            label: qsTr("Loop Rate & Task Timing")
+            value: {
+                if (!root.telemetry || !root._linkLive || (!root.telemetry.loopHzValid && !root.telemetry.taskMaxValid)) {
+                    return qsTr("Unavailable")
+                }
+                const hz = root.telemetry.loopHzValid ? qsTr("%1 Hz").arg(root.telemetry.loopHz.toFixed(1)) : qsTr("-- Hz")
+                const maxUs = root.telemetry.taskMaxValid ? qsTr("max %1 us").arg(root.telemetry.taskMaxUs.toFixed(0)) : qsTr("max --")
+                return qsTr("%1 · %2").arg(hz).arg(maxUs)
+            }
+            detail: (root.telemetry && root._linkLive)
+                        ? qsTr("IMU %1 us · Baro %2 us · MAV RX %3 us · MAV TX %4 us")
+                              .arg(root.telemetry.taskImuValid ? root.telemetry.taskImuUs.toFixed(0) : "--")
+                              .arg(root.telemetry.taskBaroValid ? root.telemetry.taskBaroUs.toFixed(0) : "--")
+                              .arg(root.telemetry.taskMavRxValid ? root.telemetry.taskMavRxUs.toFixed(0) : "--")
+                              .arg(root.telemetry.taskMavTxValid ? root.telemetry.taskMavTxUs.toFixed(0) : "--")
+                        : qsTr("Measured from LOOP_HZ, TASK_MAX, T_IMU, T_BARO, T_MAVRX, T_MAVTX")
+            showDivider: true
+        }
+
+        VEGAKeyValueRow {
+            objectName: "vegaIntel_sysErrorsRow"
+            label: qsTr("Firmware Error Counters (SYS_STATUS)")
+            value: (root.telemetry && root._linkLive && root.telemetry.sysStatusValid)
+                       ? qsTr("I2C %1 · SPI/SD %2 · Overruns %3 · Breadcrumb %4")
+                             .arg(root.telemetry.sysErrorsCount1)
+                             .arg(root.telemetry.sysErrorsCount2)
+                             .arg(root.telemetry.sysErrorsCount3)
+                             .arg(root.telemetry.sysErrorsCount4)
+                       : qsTr("Unavailable")
+            valueColor: (root.telemetry && root._linkLive && root.telemetry.sysStatusValid &&
+                         (root.telemetry.sysErrorsCount1 > 0 || root.telemetry.sysErrorsCount2 > 0 ||
+                          root.telemetry.sysErrorsCount3 > 0 || root.telemetry.sysErrorsCount4 > 0))
+                            ? VEGATheme.warningText
+                            : VEGATheme.textPrimary
+            detail: qsTr("errors_count1 (I2C recovery), errors_count2 (SPI/SD), errors_count3 (loop overruns), errors_count4 (prior breadcrumb reset)")
+            showDivider: true
+        }
+
+        VEGAKeyValueRow {
+            objectName: "vegaIntel_hostLinkRow"
+            label: qsTr("Host MAVLink Stream Loss & Jitter")
+            value: (root.telemetry && root._linkLive)
+                       ? qsTr("%1 Hz · Loss %2% (%3/%4) · HB %5±%6 ms")
+                             .arg(root.telemetry.rxRateHz.toFixed(1))
+                             .arg(root.telemetry.hostLossPercent.toFixed(1))
+                             .arg(root.telemetry.hostLossCount)
+                             .arg(root.telemetry.hostRxCount + root.telemetry.hostLossCount)
+                             .arg(root.telemetry.heartbeatIntervalMs.toFixed(0))
+                             .arg(root.telemetry.heartbeatJitterMs.toFixed(1))
+                       : qsTr("Unavailable")
+            valueColor: (root.telemetry && root._linkLive && root.telemetry.hostLossPercent >= 5.0)
+                            ? VEGATheme.warningText
+                            : VEGATheme.textPrimary
+            detail: qsTr("Computed on the QGC host from incoming MAVLink message sequence gaps and heartbeat intervals")
+            showDivider: true
+        }
+
+        VEGAKeyValueRow {
+            objectName: "vegaIntel_tlogStatusRow"
+            label: qsTr("Host Telemetry Log (.tlog)")
+            value: root.telemetry ? root.telemetry.tlogStatusLabel : qsTr("Unavailable")
+            detail: qsTr("QGC records raw incoming MAVLink telemetry streams when enabled in Application Settings")
+            showDivider: true
+        }
+
+        VEGAKeyValueRow {
+            objectName: "vegaIntel_onboardLogRow"
+            label: qsTr("Onboard Logging (MicroSD)")
+            value: (root.telemetry && root.telemetry.sdStatusValid)
+                       ? (root.telemetry.storSeqValid
+                              ? qsTr("%1 · seq %2").arg(root.telemetry.sdStatusLabel).arg(root.telemetry.storSeq)
+                              : root.telemetry.sdStatusLabel)
+                       : qsTr("No MicroSD detected")
+            showStatus: true
+            statusObjectName: "vegaIntel_onboardLogBadge"
+            statusState: (root.telemetry && root.telemetry.sdStatusValid && root.telemetry.sdStatus >= 1 &&
+                          root.telemetry.sdStatus !== 3)
+                             ? VEGACapabilityModel.Available
+                             : VEGACapabilityModel.NotDetected
+            detail: (root.telemetry && root.telemetry.sdStatusValid && root.telemetry.sdStatus >= 1)
+                        ? qsTr("MicroSD flight logging active via MAVLink LOG_* (#117–#122)")
+                        : qsTr("No MicroSD card detected or SD_STATUS = 0")
+            showDivider: false
+        }
+    }
+
+    // 3b. MicroSD Onboard Flight Logs (#117..#122)
+    VEGACard {
+        objectName: "vegaIntel_sdLogsCard"
+        Layout.fillWidth: true
+        title: qsTr("MicroSD Onboard Flight Logs (MAVLink #117–#122)")
+        subtitle: root.sdLogs ? root.sdLogs.sdStateLabel : qsTr("Log controller unavailable")
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: VEGATheme.controlGap
+
+            QGCButton {
+                objectName: "vegaIntel_sdRefreshBtn"
+                text: (root.sdLogs && root.sdLogs.requestingList) ? qsTr("Listing...") : qsTr("Refresh Logs (#117)")
+                enabled: root.sdLogs !== null && root._linkLive && root.telemetry && !root.telemetry.armed &&
+                         !root.sdLogs.requestingList && !root.sdLogs.downloading
+                onClicked: root.sdLogs.refreshLogs()
+            }
+
+            QGCButton {
+                objectName: "vegaIntel_sdEraseBtn"
+                text: qsTr("Erase All Logs (#121)")
+                enabled: root.sdLogs !== null && root._linkLive && root.telemetry && !root.telemetry.armed &&
+                         !root.sdLogs.requestingList && !root.sdLogs.downloading && root.sdLogs.logCount > 0
+                onClicked: root.sdLogs.eraseAllLogs()
+            }
+
+            QGCButton {
+                objectName: "vegaIntel_sdCancelBtn"
+                text: qsTr("Cancel (#122)")
+                enabled: root.sdLogs !== null && (root.sdLogs.requestingList || root.sdLogs.downloading)
+                onClicked: root.sdLogs.cancelTransfer()
+            }
+
+            Item { Layout.fillWidth: true }
+
+            QGCLabel {
+                text: root.sdLogs ? qsTr("%1 log(s)").arg(root.sdLogs.logCount) : ""
+                color: VEGATheme.textSecondary
+                font.pointSize: ScreenTools.smallFontPointSize
+            }
+        }
+
+        ProgressBar {
+            Layout.fillWidth: true
+            visible: root.sdLogs !== null && root.sdLogs.downloading
+            from: 0
+            to: 1
+            value: root.sdLogs ? root.sdLogs.downloadProgress : 0
+        }
+
+        QGCLabel {
+            objectName: "vegaIntel_sdStatusText"
+            Layout.fillWidth: true
+            visible: root.sdLogs !== null && (root.sdLogs.errorString !== "" || root.sdLogs.statusMessage !== "")
+            text: root.sdLogs ? (root.sdLogs.errorString !== "" ? root.sdLogs.errorString : root.sdLogs.statusMessage) : ""
+            color: (root.sdLogs && root.sdLogs.errorString !== "") ? VEGATheme.errorText : VEGATheme.textSecondary
+            font.pointSize: ScreenTools.smallFontPointSize
+            wrapMode: Text.WordWrap
+        }
+
+        QGCLabel {
+            objectName: "vegaIntel_sdNoLogsLabel"
+            Layout.fillWidth: true
+            visible: !root.sdLogs || root.sdLogs.logCount === 0
+            text: (root.sdLogs && !root.sdLogs.sdDetected)
+                      ? qsTr("No MicroSD detected (SD_STATUS = 0). Insert a FAT32 MicroSD card to record or download onboard logs.")
+                      : qsTr("No MicroSD flight logs listed yet. Click Refresh Logs (#117) while disarmed.")
+            color: VEGATheme.muted
+            font.pointSize: ScreenTools.smallFontPointSize
+            wrapMode: Text.WordWrap
+        }
+
+        Repeater {
+            model: root.sdLogs ? root.sdLogs.entries : []
+
+            Rectangle {
+                id: sdRow
+                required property var modelData
+                Layout.fillWidth: true
+                implicitHeight: sdInner.implicitHeight + VEGATheme.cardPadding * 0.55
+                color: VEGATheme.bgInset
+                border.width: 1
+                border.color: VEGATheme.borderDivider
+                radius: ScreenTools.defaultBorderRadius
+
+                RowLayout {
+                    id: sdInner
+                    anchors.fill: parent
+                    anchors.margins: VEGATheme.cardPadding * 0.4
+                    spacing: VEGATheme.controlGap
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 1
+
+                        QGCLabel {
+                            text: qsTr("Log #%1 · %2").arg(sdRow.modelData.id).arg(sdRow.modelData.sizeLabel)
+                            font.bold: true
+                        }
+
+                        QGCLabel {
+                            text: qsTr("%1 · %2").arg(sdRow.modelData.timeLabel).arg(sdRow.modelData.status)
+                            color: VEGATheme.textSecondary
+                            font.pointSize: ScreenTools.smallFontPointSize
+                        }
+                    }
+
+                    QGCButton {
+                        objectName: "vegaIntel_sdDownload_" + sdRow.modelData.id
+                        text: qsTr("Download")
+                        enabled: root.sdLogs !== null && root._linkLive && root.telemetry && !root.telemetry.armed &&
+                                 !root.sdLogs.downloading && !root.sdLogs.requestingList
+                        onClicked: root.sdLogs.downloadLog(sdRow.modelData.id)
+                    }
+                }
+            }
         }
     }
 

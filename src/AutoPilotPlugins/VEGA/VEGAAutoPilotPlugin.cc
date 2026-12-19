@@ -3,12 +3,17 @@
 #include <array>
 
 #include "QGCLoggingCategory.h"
+#include "VEGACalibrationController.h"
 #include "VEGACapabilityModel.h"
 #include "VEGADiagnosticsModel.h"
+#include "VEGAFlasherController.h"
+#include "VEGAMotorController.h"
+#include "VEGAOnboardLogController.h"
 #include "VEGAParameterController.h"
 #include "VEGASessionAnalytics.h"
 #include "VEGATelemetryLogAnalyzer.h"
 #include "VEGATelemetryModel.h"
+#include "VEGATuningController.h"
 #include "VEGAVehicleComponent.h"
 #include "Vehicle.h"
 
@@ -23,6 +28,11 @@ VEGAAutoPilotPlugin::VEGAAutoPilotPlugin(Vehicle* vehicle, QObject* parent)
     , _diagnostics(new VEGADiagnosticsModel(_telemetry, this))
     , _logAnalyzer(new VEGATelemetryLogAnalyzer(this))
 {
+    _calibrationController = new VEGACalibrationController(vehicle, _telemetry, _parameterController, this);
+    _motorController = new VEGAMotorController(vehicle, _telemetry, _parameterController, this);
+    _tuningController = new VEGATuningController(vehicle, _telemetry, _parameterController, this);
+    _onboardLogController = new VEGAOnboardLogController(vehicle, _telemetry, this);
+    _flasherController = new VEGAFlasherController(vehicle, _telemetry, this);
     qCDebug(VEGAAutoPilotPluginLog) << this;
 }
 

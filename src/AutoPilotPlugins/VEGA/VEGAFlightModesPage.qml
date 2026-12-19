@@ -1,3 +1,5 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Layouts
 
@@ -11,147 +13,95 @@ VEGAPageShell {
     property var activeVehicle: null
     property var capabilities: null
     property var telemetry: null
+    property var parameterController: null
 
-    readonly property bool _hasCaps: capabilities !== null
-    readonly property bool _hasTelemetry: telemetry !== null
-    readonly property bool _twoColModes: root.width >= VEGATheme.twoColBreakpoint
+    readonly property bool _hasCaps: root.capabilities !== null
+    readonly property bool _hasTelemetry: root.telemetry !== null
+    readonly property var _controller: root.parameterController
+                                         ? root.parameterController
+                                         : (root.activeVehicle && root.activeVehicle.autopilotPlugin
+                                                ? root.activeVehicle.autopilotPlugin.parameterController
+                                                : null)
+    readonly property var _modeChEntry: root._controller ? root._controller.entryForName("MODE_CH") : null
+    readonly property int _modeCh: (root._modeChEntry && root._modeChEntry.presentOnVehicle)
+                                       ? root._modeChEntry.confirmedValue
+                                       : 0
+    readonly property int _modeChPwm: (root._hasTelemetry && root.telemetry.rcTelemetryValid &&
+                                       root._modeCh > 0 && root._modeCh <= root.telemetry.rcChannels.length)
+                                          ? root.telemetry.rcChannels[root._modeCh - 1]
+                                          : -1
+    readonly property int _activeSlotIdx: {
+        if (_modeChPwm <= 0) {
+            return -1
+        }
+        if (_modeChPwm <= 1230) {
+            return 0
+        }
+        if (_modeChPwm <= 1360) {
+            return 1
+        }
+        if (_modeChPwm <= 1490) {
+            return 2
+        }
+        if (_modeChPwm <= 1620) {
+            return 3
+        }
+        if (_modeChPwm <= 1749) {
+            return 4
+        }
+        return 5
+    }
+    readonly property var _slotBands: [
+        "<= 1230 us",
+        "1231–1360 us",
+        "1361–1490 us",
+        "1491–1620 us",
+        "1621–1749 us",
+        ">= 1750 us"
+    ]
+    readonly property var _slotParams: [
+        "MODE_SLOT1",
+        "MODE_SLOT2",
+        "MODE_SLOT3",
+        "MODE_SLOT4",
+        "MODE_SLOT5",
+        "MODE_SLOT6"
+    ]
+
+    function _modePrerequisiteLabel(modeId) {
+        switch (modeId) {
+        case 1:
+        case 4:
+            return qsTr("Requires: IMU + Barometer")
+        case 2:
+        case 3:
+        case 5:
+        case 7:
+        case 8:
+            return qsTr("Requires: IMU + Baro + GNSS 3D Fix")
+        case 0:
+        case 6:
+        default:
+            return qsTr("Requires: IMU")
+        }
+    }
 
     VEGAPageHeader {
         Layout.fillWidth: true
         title: qsTr("Flight Modes")
-        description: qsTr("Reported mode state and mode-switching capability.")
+        description: qsTr("6-slot RC mode switch matrix, sensor prerequisites, and MAV_CMD_DO_SET_MODE (176) switching.")
     }
 
     VEGAPhaseNoticeBanner {
         Layout.fillWidth: true
-        title: qsTr("Reported flight mode")
-        message: qsTr("The bench build displays heartbeat mode IDs for diagnostics. Mode changes and RC control are disabled.")
-    }
-
-    GridLayout {
-        Layout.fillWidth: true
-        columns: root._twoColModes ? 2 : 1
-        columnSpacing: VEGATheme.gridGap
-        rowSpacing: VEGATheme.sectionSpacing
-
-        VEGACard {
-            Layout.fillWidth: true
-            Layout.fillHeight: root._twoColModes
-            Layout.alignment: Qt.AlignTop
-            title: qsTr("Mode Configuration")
-            subtitle: qsTr("Reference slots (read-only)")
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: VEGATheme.controlGap
-
-                QGCLabel {
-                    Layout.preferredWidth: VEGATheme.formLabelWidth * 0.72
-                    text: qsTr("Mode channel")
-                    color: VEGATheme.textSecondary
-                }
-
-                QGCComboBox {
-                    Layout.fillWidth: true
-                    enabled: false
-                    model: [ qsTr("Unassigned") ]
-                    currentIndex: 0
-                }
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: VEGATheme.controlGap
-
-                QGCLabel {
-                    Layout.preferredWidth: VEGATheme.formLabelWidth * 0.72
-                    text: qsTr("Mode switch")
-                    color: VEGATheme.textSecondary
-                }
-
-                QGCComboBox {
-                    Layout.fillWidth: true
-                    enabled: false
-                    model: [ qsTr("Unavailable") ]
-                    currentIndex: 0
-                }
-            }
-
-            Rectangle {
-                Layout.fillWidth: true
-                implicitHeight: 1
-                color: VEGATheme.borderDivider
-            }
-
-            Repeater {
-                model: 6
-
-                RowLayout {
-                    required property int index
-                    Layout.fillWidth: true
-                    spacing: VEGATheme.controlGap
-
-                    QGCLabel {
-                        Layout.preferredWidth: VEGATheme.formLabelWidth * 0.72
-                        text: qsTr("Flight Mode %1").arg(index + 1)
-                        color: VEGATheme.textSecondary
-                    }
-
-                    QGCComboBox {
-                        Layout.fillWidth: true
-                        enabled: false
-                        model: [ qsTr("Unsupported") ]
-                        currentIndex: 0
-                    }
-                }
-            }
-        }
-
-        VEGACard {
-            Layout.fillWidth: true
-            Layout.fillHeight: root._twoColModes
-            Layout.alignment: Qt.AlignTop
-            title: qsTr("Switch Options")
-            subtitle: qsTr("Hardware switches absent in firmware")
-
-            QGCCheckBox {
-                Layout.fillWidth: true
-                text: qsTr("Enable mode switch")
-                enabled: false
-            }
-
-            QGCCheckBox {
-                Layout.fillWidth: true
-                text: qsTr("Enable mode buttons")
-                enabled: false
-            }
-
-            QGCCheckBox {
-                Layout.fillWidth: true
-                text: qsTr("Enable flaps")
-                enabled: false
-            }
-
-            QGCCheckBox {
-                Layout.fillWidth: true
-                text: qsTr("Enable returns to launch")
-                enabled: false
-            }
-
-            QGCLabel {
-                Layout.fillWidth: true
-                text: qsTr("No mode switch, button or switch assignment is read by the current firmware.")
-                color: VEGATheme.muted
-                font.pointSize: ScreenTools.smallFontPointSize
-                wrapMode: Text.WordWrap
-            }
-        }
+        title: qsTr("Mode Switching & Heading Caveat (MAG_SUPPORTED = 0)")
+        message: qsTr("Firmware validates barometer (Alt Hold/Land) and GNSS 3D Fix (Loiter/RTL/Takeoff/Guided/Auto) before switching. Because MAG_SUPPORTED = 0, yaw relies on gyro/GPS course rather than a magnetometer.")
     }
 
     VEGACard {
         Layout.fillWidth: true
-        title: qsTr("Reported Mode")
-        subtitle: qsTr("Read-only HEARTBEAT state")
+        title: qsTr("Reported Mode & Manual Switch (DO_SET_MODE 176)")
+        subtitle: qsTr("HEARTBEAT base_mode/custom_mode and gated QGC command selector")
 
         VEGAKeyValueRow {
             objectName: "vegaFlightModes_modeValue"
@@ -172,11 +122,11 @@ VEGAPageShell {
         }
 
         VEGAKeyValueRow {
-            label: qsTr("Mode switching")
+            label: qsTr("Mode switching capability")
             detail: root._hasCaps ? root.capabilities.flightModesDetail : ""
             showStatus: true
             statusState: root._hasCaps ? root.capabilities.flightModesState : VEGACapabilityModel.Unknown
-            showDivider: false
+            showDivider: true
         }
 
         Flow {
@@ -184,25 +134,103 @@ VEGAPageShell {
             spacing: VEGATheme.controlGap
 
             QGCComboBox {
+                id: modeCombo
                 objectName: "vegaFlightModes_modeSelect"
                 Layout.preferredWidth: ScreenTools.defaultFontPixelWidth * 22
                 enabled: root.activeVehicle !== null && root.activeVehicle.flightModeSetAvailable &&
-                         root.activeVehicle.flightModes.length > 0
+                         root.activeVehicle.flightModes.length > 0 &&
+                         root._hasTelemetry && root.telemetry.linkActive
                 model: root.activeVehicle !== null ? root.activeVehicle.flightModes : []
                 currentIndex: root.activeVehicle !== null
-                              ? root.activeVehicle.flightModes.indexOf(root.activeVehicle.flightMode) : -1
-                onActivated: function(index) {
-                    if (root.activeVehicle !== null && index >= 0) {
-                        root.activeVehicle.flightMode = model[index]
+                              ? root.activeVehicle.flightModes.indexOf(root.activeVehicle.flightMode)
+                              : -1
+            }
+
+            QGCButton {
+                objectName: "vegaFlightModes_btnSwitchMode"
+                text: qsTr("Switch Flight Mode")
+                enabled: modeCombo.enabled && modeCombo.currentIndex >= 0
+                onClicked: {
+                    if (root.activeVehicle !== null && modeCombo.currentIndex >= 0) {
+                        root.activeVehicle.flightMode = modeCombo.model[modeCombo.currentIndex]
                     }
                 }
             }
+        }
+    }
 
-            QGCLabel {
-                text: qsTr("Mode changes are disabled during bench tests.")
-                color: VEGATheme.muted
-                font.pointSize: ScreenTools.smallFontPointSize
-                wrapMode: Text.WordWrap
+    VEGACard {
+        Layout.fillWidth: true
+        title: qsTr("6-Slot RC Switch Matrix (MODE_CH & MODE_SLOT1..6)")
+        subtitle: root._modeCh > 0
+                      ? (root._modeChPwm > 0
+                             ? qsTr("Monitoring CH%1: %2 us (Slot %3 active)").arg(root._modeCh).arg(root._modeChPwm).arg(root._activeSlotIdx + 1)
+                             : qsTr("MODE_CH = CH%1 (awaiting live SBUS signal)").arg(root._modeCh))
+                      : qsTr("MODE_CH = 0 (RC switch selection disabled)")
+
+        VEGAParamRowEditor {
+            Layout.fillWidth: true
+            objectName: "vegaFlightModes_MODE_CH"
+            parameterController: root._controller
+            activeVehicle: root.activeVehicle
+            paramName: "MODE_CH"
+        }
+
+        Repeater {
+            model: root._slotParams
+
+            ColumnLayout {
+                id: slotRow
+                required property string modelData
+                required property int index
+                readonly property var entry: root._controller ? root._controller.entryForName(slotRow.modelData) : null
+                readonly property int modeId: (slotRow.entry && slotRow.entry.presentOnVehicle)
+                                                  ? slotRow.entry.confirmedValue
+                                                  : 0
+                readonly property bool slotActive: root._activeSlotIdx === slotRow.index
+                Layout.fillWidth: true
+                spacing: ScreenTools.defaultFontPixelHeight * 0.15
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: slotHeaderRow.implicitHeight + 6
+                    color: slotRow.slotActive ? VEGATheme.bgCardHeader : "transparent"
+                    border.width: slotRow.slotActive ? 1 : 0
+                    border.color: VEGATheme.accent
+                    radius: ScreenTools.defaultBorderRadius
+
+                    RowLayout {
+                        id: slotHeaderRow
+                        anchors.fill: parent
+                        anchors.margins: 3
+
+                        QGCLabel {
+                            text: qsTr("Slot %1 (%2)%3")
+                                      .arg(slotRow.index + 1)
+                                      .arg(root._slotBands[slotRow.index])
+                                      .arg(slotRow.slotActive ? qsTr(" · ACTIVE") : "")
+                            color: slotRow.slotActive ? VEGATheme.accent : VEGATheme.textSecondary
+                            font.pointSize: ScreenTools.smallFontPointSize
+                            font.bold: slotRow.slotActive
+                        }
+
+                        Item { Layout.fillWidth: true }
+
+                        QGCLabel {
+                            text: root._modePrerequisiteLabel(slotRow.modeId)
+                            color: VEGATheme.muted
+                            font.pointSize: ScreenTools.smallFontPointSize
+                        }
+                    }
+                }
+
+                VEGAParamRowEditor {
+                    Layout.fillWidth: true
+                    objectName: "vegaFlightModes_" + slotRow.modelData
+                    parameterController: root._controller
+                    activeVehicle: root.activeVehicle
+                    paramName: slotRow.modelData
+                }
             }
         }
     }

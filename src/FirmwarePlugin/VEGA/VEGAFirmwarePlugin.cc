@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstring>
 
+#include <QtCore/QByteArray>
 #include <QtCore/QMutexLocker>
 #include <QtCore/QRegularExpression>
 
@@ -61,23 +62,34 @@ AutoPilotPlugin* VEGAFirmwarePlugin::autopilotPlugin(Vehicle* vehicle) const
 
 bool VEGAFirmwarePlugin::isCapable(const Vehicle* vehicle, FirmwareCapabilities capabilities) const
 {
-    Q_UNUSED(vehicle);
-    Q_UNUSED(capabilities);
-    return false;
+    if (!isVegaAriesVehicle(vehicle)) {
+        return false;
+    }
+
+    const FirmwareCapabilities supported =
+        static_cast<FirmwareCapabilities>(SetFlightModeCapability | PauseVehicleCapability | TakeoffVehicleCapability |
+                                          GuidedTakeoffCapability | GuidedModeCapability);
+    return (capabilities & supported) == capabilities;
 }
 
 QStringList VEGAFirmwarePlugin::flightModes(Vehicle* vehicle) const
 {
-    Q_UNUSED(vehicle);
-    return {};
+    if (!isVegaAriesVehicle(vehicle)) {
+        return {};
+    }
+
+    return {tr("Stabilize"), tr("Alt Hold"), tr("Loiter"), tr("RTL"), tr("Land"),
+            tr("Takeoff"),   tr("Manual"),   tr("Guided"), tr("Auto")};
 }
 
 QString VEGAFirmwarePlugin::flightMode(uint8_t base_mode, uint32_t custom_mode) const
 {
     if (base_mode & MAV_MODE_FLAG_CUSTOM_MODE_ENABLED) {
         // Preserve wire IDs for incoming heartbeats even with an empty selection list.
-        const QStringList modes = {tr("Stabilize"), tr("Alt Hold"), tr("Loiter"), tr("RTL"), tr("Land"),
-                                   tr("Takeoff"), tr("Manual"), tr("Guided"), tr("Auto")};
+        const QStringList modes = {
+            tr("Stabilize"), tr("Alt Hold"), tr("Loiter"), tr("RTL"),  tr("Land"),
+            tr("Takeoff"),   tr("Manual"),   tr("Guided"), tr("Auto"),
+        };
         if (custom_mode < static_cast<uint32_t>(modes.size())) {
             return modes.at(static_cast<qsizetype>(custom_mode));
         }
@@ -90,30 +102,43 @@ QString VEGAFirmwarePlugin::flightMode(uint8_t base_mode, uint32_t custom_mode) 
     return tr("PreFlight");
 }
 
-bool VEGAFirmwarePlugin::setFlightMode(const QString& flightMode, uint8_t* base_mode,
-                                       uint32_t* custom_mode) const
+bool VEGAFirmwarePlugin::setFlightMode(const QString& flightMode, uint8_t* base_mode, uint32_t* custom_mode) const
 {
-    Q_UNUSED(flightMode);
     if (base_mode) {
         *base_mode = 0;
     }
     if (custom_mode) {
         *custom_mode = 0;
     }
-    return false;
+
+    const QStringList modes = {
+        tr("Stabilize"), tr("Alt Hold"), tr("Loiter"), tr("RTL"),  tr("Land"),
+        tr("Takeoff"),   tr("Manual"),   tr("Guided"), tr("Auto"),
+    };
+    const qsizetype index = modes.indexOf(flightMode);
+    if (index < 0) {
+        return false;
+    }
+
+    if (base_mode) {
+        *base_mode = MAV_MODE_FLAG_CUSTOM_MODE_ENABLED;
+    }
+    if (custom_mode) {
+        *custom_mode = static_cast<uint32_t>(index);
+    }
+    return true;
 }
 
 QList<MAV_CMD> VEGAFirmwarePlugin::supportedMissionCommands(QGCMAVLink::VehicleClass_t vehicleClass) const
 {
     Q_UNUSED(vehicleClass);
-    return {MAV_CMD_NAV_WAYPOINT, MAV_CMD_NAV_LOITER_UNLIM, MAV_CMD_NAV_LOITER_TIME,
-            MAV_CMD_NAV_RETURN_TO_LAUNCH, MAV_CMD_NAV_LAND, MAV_CMD_NAV_TAKEOFF, MAV_CMD_NAV_DELAY};
+    return {MAV_CMD_NAV_WAYPOINT, MAV_CMD_NAV_LOITER_UNLIM, MAV_CMD_NAV_LOITER_TIME, MAV_CMD_NAV_RETURN_TO_LAUNCH,
+            MAV_CMD_NAV_LAND,     MAV_CMD_NAV_TAKEOFF,      MAV_CMD_NAV_DELAY,       MAV_CMD_DO_SET_HOME};
 }
 
 bool VEGAFirmwarePlugin::supportsArming(const Vehicle* vehicle) const
 {
-    Q_UNUSED(vehicle);
-    return false;
+    return isVegaAriesVehicle(vehicle);
 }
 
 bool VEGAFirmwarePlugin::supportsSetHome(const Vehicle* vehicle) const
@@ -124,6 +149,74 @@ bool VEGAFirmwarePlugin::supportsSetHome(const Vehicle* vehicle) const
 bool VEGAFirmwarePlugin::supportsMissionUpload(const Vehicle* vehicle) const
 {
     return isVegaAriesVehicle(vehicle);
+}
+
+bool VEGAFirmwarePlugin::isGuidedMode(const Vehicle* vehicle) const
+{
+    return isVegaAriesVehicle(vehicle) && (vehicle->flightMode() == tr("Guided"));
+}
+
+void VEGAFirmwarePlugin::setGuidedMode(Vehicle* vehicle, bool guidedMode) const
+{
+    if (!isVegaAriesVehicle(vehicle)) {
+        return;
+    }
+    (void) _setFlightModeAndValidate(vehicle, guidedMode ? tr("Guided") : tr("Loiter"));
+}
+
+void VEGAFirmwarePlugin::pauseVehicle(Vehicle* vehicle) const
+{
+    if (!vehicle) {
+        return;
+    }
+    (void) _setFlightModeAndValidate(vehicle, pauseFlightMode());
+}
+
+void VEGAFirmwarePlugin::guidedModeRTL(Vehicle* vehicle, bool smartRTL) const
+{
+    Q_UNUSED(smartRTL);
+    if (!vehicle) {
+        return;
+    }
+    vehicle->sendMavCommand(vehicle->defaultComponentId(), MAV_CMD_NAV_RETURN_TO_LAUNCH, true);
+}
+
+void VEGAFirmwarePlugin::guidedModeLand(Vehicle* vehicle) const
+{
+    if (!vehicle) {
+        return;
+    }
+    vehicle->sendMavCommand(vehicle->defaultComponentId(), MAV_CMD_NAV_LAND, true);
+}
+
+void VEGAFirmwarePlugin::guidedModeTakeoff(Vehicle* vehicle, double takeoffAltRel) const
+{
+    if (!vehicle) {
+        return;
+    }
+    const double altM = std::isfinite(takeoffAltRel) ? takeoffAltRel : 2.5;
+    vehicle->sendMavCommand(vehicle->defaultComponentId(), MAV_CMD_NAV_TAKEOFF, true, 0.0f, 0.0f, 0.0f, NAN, NAN, NAN,
+                            static_cast<float>(altM));
+}
+
+void VEGAFirmwarePlugin::startTakeoff(Vehicle* vehicle) const
+{
+    guidedModeTakeoff(vehicle, 2.5);
+}
+
+QString VEGAFirmwarePlugin::pauseFlightMode() const
+{
+    return tr("Loiter");
+}
+
+QString VEGAFirmwarePlugin::takeOffFlightMode() const
+{
+    return tr("Takeoff");
+}
+
+QString VEGAFirmwarePlugin::landFlightMode() const
+{
+    return tr("Land");
 }
 
 QString VEGAFirmwarePlugin::missionFlightMode() const
@@ -192,7 +285,8 @@ bool VEGAFirmwarePlugin::convertIncomingParamValueMessage(mavlink_message_t* mes
     qint32 decodedInt = 0;
     if (!decodeVegaFloatEncodedInt32(paramValue.param_value, decodedInt)) {
         qCWarning(VEGAFirmwarePluginLog) << "Rejected non-exact VEGA float-encoded Int32 PARAM_VALUE:"
-                                         << paramValue.param_id << paramValue.param_value;
+                                         << QByteArray(paramValue.param_id, MAVLINK_MSG_PARAM_VALUE_FIELD_PARAM_ID_LEN)
+                                         << paramValue.param_value;
         return false;
     }
 
@@ -255,8 +349,11 @@ bool VEGAFirmwarePlugin::adjustIncomingMavlinkMessage(Vehicle* vehicle, mavlink_
 
     const uint8_t compId =
         vehicle ? static_cast<uint8_t>(vehicle->defaultComponentId()) : static_cast<uint8_t>(MAV_COMP_ID_AUTOPILOT1);
-    (void) convertIncomingParamValueMessage(message, compId);
-    return true;
+    if ((message->compid != compId) || (mavlink_msg_param_value_get_param_type(message) != MAV_PARAM_TYPE_INT32)) {
+        return true;
+    }
+
+    return convertIncomingParamValueMessage(message, compId);
 }
 
 void VEGAFirmwarePlugin::adjustOutgoingMavlinkMessageThreadSafe(Vehicle* vehicle, LinkInterface* outgoingLink,

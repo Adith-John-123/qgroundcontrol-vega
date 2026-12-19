@@ -14,7 +14,7 @@ class Vehicle;
 
 /// FirmwarePlugin implementation for confirmed VEGA ARIES vehicles.
 /// Preserves MAV_AUTOPILOT_GENERIC identity, exposes truthful firmware capabilities,
-/// binds the 108 VEGA parameter metadata definitions, and provides scoped MAVLink
+/// binds the 168 VEGA parameter metadata definitions, and provides scoped MAVLink
 /// float-encoded Int32 parameter wire conversion.
 class VEGAFirmwarePlugin : public FirmwarePlugin
 {
@@ -46,11 +46,21 @@ public:
     void adjustOutgoingMavlinkMessageThreadSafe(Vehicle* vehicle, LinkInterface* outgoingLink,
                                                 mavlink_message_t* message) override;
 
-    bool MAV_CMD_DO_SET_MODE_is_supported() const override { return false; }
+    bool MAV_CMD_DO_SET_MODE_is_supported() const override { return true; }
 
     bool supportsArming(const Vehicle* vehicle) const override;
     bool supportsSetHome(const Vehicle* vehicle) const override;
     bool supportsMissionUpload(const Vehicle* vehicle) const override;
+    bool isGuidedMode(const Vehicle* vehicle) const override;
+    void setGuidedMode(Vehicle* vehicle, bool guidedMode) const override;
+    void pauseVehicle(Vehicle* vehicle) const override;
+    void guidedModeRTL(Vehicle* vehicle, bool smartRTL) const override;
+    void guidedModeLand(Vehicle* vehicle) const override;
+    void guidedModeTakeoff(Vehicle* vehicle, double takeoffAltRel) const override;
+    void startTakeoff(Vehicle* vehicle) const override;
+    QString pauseFlightMode() const override;
+    QString takeOffFlightMode() const override;
+    QString landFlightMode() const override;
     QString missionFlightMode() const override;
     QString rtlFlightMode() const override;
 

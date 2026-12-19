@@ -1,5 +1,7 @@
 #include "VEGATelemetryModel.h"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -17,6 +19,7 @@
 #include "MavlinkSettings.h"
 #include "MissionCommandTree.h"
 #include "MissionManager.h"
+#include "ParameterManager.h"
 #include "QGCLoggingCategory.h"
 #include "QGCMAVLink.h"
 #include "QmlObjectListModel.h"
@@ -34,13 +37,71 @@ constexpr uint16_t kHighresImuAccelGyroMask = 0x003FU;
 constexpr uint16_t kHighresImuBaroMask = 0x0200U | 0x0800U;
 constexpr uint16_t kHighresImuTempMask = 0x1000U;
 
-// Mirror of VEGA firmware health/power_mon.h compile-time thresholds for QGC threshold view.
+// Fallback power monitor constants before confirmed BATT_* parameters are loaded from vehicle.
 constexpr double kPowerMinValidV = 0.5;
 constexpr double kPowerWarnLowV = 10.50;
 constexpr double kPowerCritLowV = 9.90;
 constexpr double kPowerWarnHighV = 12.75;
 constexpr double kPowerCritHighV = 13.05;
 constexpr double kPowerMaxRippleMv = 600.0;
+constexpr int kPowerAdcFullScaleMv = 13200;
+constexpr int kPowerMaxDeltaMv = 400;
+
+constexpr std::array<const char*, 8> kPowerParamNames = {
+    "BATT_ADC_FS_MV",  "BATT_PRES_MV",    "BATT_WARN_LO_MV", "BATT_CRIT_LO_MV",
+    "BATT_WARN_HI_MV", "BATT_CRIT_HI_MV", "BATT_MAX_DV_MV",  "BATT_RIPPLE_MV",
+};
+
+struct PrearmBitDescriptor
+{
+    int bit;
+    const char* key;
+    const char* label;
+    const char* detail;
+    const char* sectionId;
+};
+
+constexpr std::array<PrearmBitDescriptor, 13> kPrearmBitDescriptors = {{
+    {0, "IMU", "IMU", "IMU sensor unhealthy or unavailable", "sensors"},
+    {1, "BARO", "Barometer", "Barometer unhealthy or absent", "sensors"},
+    {2, "BATTERY", "Battery", "Battery absent, out of voltage bounds, or high ripple", "power"},
+    {3, "CALIB", "Calibration", "IMU or sensor calibration required", "sensors"},
+    {4, "HEALTH", "System Health", "Board or scheduler health not Normal", "intelligence"},
+    {5, "GPS", "GNSS", "GNSS fix required or receiver unhealthy", "sensors"},
+    {6, "AIRBORNE", "In-Flight Guard", "Vehicle appears airborne or non-ground state", "safety"},
+    {7, "ATTITUDE", "Attitude", "Attitude estimate unaligned or outside safe tilt", "sensors"},
+    {8, "ACTUATOR", "Actuators / Motors", "Actuator or PWM output readiness blocked", "motors"},
+    {9, "RC", "RC Link", "SBUS/RC receiver signal lost or unmapped", "radio"},
+    {10, "BENCH", "Bench Lock", "Bench firmware locks arming and ESC outputs off", "motors"},
+    {11, "STORAGE", "Storage Fallback", "U5 flash blank, corrupt, or absent; defaults loaded in RAM until saved",
+     "parameters"},
+    {12, "REBOOT", "Reboot Required", "Frame or board orientation changed in RAM; reboot vehicle to apply", "frame"},
+}};
+
+bool isPowerParamName(const QString& name)
+{
+    return std::any_of(kPowerParamNames.cbegin(), kPowerParamNames.cend(),
+                       [&name](const char* paramName) { return name == QLatin1String(paramName); });
+}
+
+QString telemetrySdStatusToString(int status)
+{
+    if (status < 0) {
+        return QStringLiteral("Unsupported");
+    }
+    switch (status) {
+        case 0:
+            return QStringLiteral("Not Mounted / Idle");
+        case 1:
+            return QStringLiteral("Ready");
+        case 2:
+            return QStringLiteral("Recording");
+        case 3:
+            return QStringLiteral("Fault");
+        default:
+            return QStringLiteral("Status %1").arg(status);
+    }
+}
 
 bool setTelemetryBool(bool& field, bool next)
 {
@@ -199,19 +260,60 @@ VEGATelemetryModel::VEGATelemetryModel(Vehicle* vehicle, QObject* parent)
         return;
     }
 
+    _rxClock.start();
     _staleWatchdogTimer.setInterval(500);
     connect(&_staleWatchdogTimer, &QTimer::timeout, this, &VEGATelemetryModel::_onStaleWatchdogTimeout);
     _staleWatchdogTimer.start();
 
     _connectVehicleSignals();
+    _connectPowerParameters();
     _connectPrimaryBatteryFallback();
     _updateLinkActiveState();
     _onVehicleModeOrArmChanged();
+    _applyConfirmedPowerSettings();
     _syncBatteryFromSources();
     _updatePowerHealthView();
 }
 
 VEGATelemetryModel::~VEGATelemetryModel() = default;
+
+QVariantList VEGATelemetryModel::decodePrearmMask(quint32 mask)
+{
+    QVariantList blockers;
+    if (mask == 0U) {
+        return blockers;
+    }
+
+    for (const PrearmBitDescriptor& desc : kPrearmBitDescriptors) {
+        const quint32 bitMask = (1U << desc.bit);
+        if ((mask & bitMask) != 0U) {
+            QVariantMap item;
+            item.insert(QStringLiteral("bit"), desc.bit);
+            item.insert(QStringLiteral("mask"), static_cast<quint32>(bitMask));
+            item.insert(QStringLiteral("key"), QString::fromLatin1(desc.key));
+            item.insert(QStringLiteral("label"), QString::fromLatin1(desc.label));
+            item.insert(QStringLiteral("detail"), QString::fromLatin1(desc.detail));
+            item.insert(QStringLiteral("sectionId"), QString::fromLatin1(desc.sectionId));
+            blockers.append(item);
+        }
+    }
+
+    for (int bit = 13; bit < 32; ++bit) {
+        const quint32 bitMask = (1U << bit);
+        if ((mask & bitMask) != 0U) {
+            QVariantMap item;
+            item.insert(QStringLiteral("bit"), bit);
+            item.insert(QStringLiteral("mask"), static_cast<quint32>(bitMask));
+            item.insert(QStringLiteral("key"), QStringLiteral("BIT_%1").arg(bit));
+            item.insert(QStringLiteral("label"), QStringLiteral("Blocker Bit %1").arg(bit));
+            item.insert(QStringLiteral("detail"), QStringLiteral("Firmware pre-arm check bit %1 is active").arg(bit));
+            item.insert(QStringLiteral("sectionId"), QStringLiteral("intelligence"));
+            blockers.append(item);
+        }
+    }
+
+    return blockers;
+}
 
 void VEGATelemetryModel::clearHealthLog()
 {
@@ -407,6 +509,138 @@ void VEGATelemetryModel::_connectVehicleSignals()
     }
 }
 
+void VEGATelemetryModel::_connectPowerParameters()
+{
+    if (!_vehicle) {
+        return;
+    }
+
+    ParameterManager* const paramMgr = _vehicle->parameterManager();
+    if (!paramMgr) {
+        return;
+    }
+
+    connect(paramMgr, &ParameterManager::parametersReadyChanged, this,
+            &VEGATelemetryModel::_onPowerParametersReadyChanged, Qt::UniqueConnection);
+    connect(paramMgr, &ParameterManager::factAdded, this, &VEGATelemetryModel::_onPowerFactAdded, Qt::UniqueConnection);
+
+    if (paramMgr->parametersReady()) {
+        for (const char* rawName : kPowerParamNames) {
+            _watchPowerParameter(QLatin1String(rawName));
+        }
+    }
+}
+
+void VEGATelemetryModel::_watchPowerParameter(const QString& name)
+{
+    if (!_vehicle) {
+        return;
+    }
+
+    ParameterManager* const paramMgr = _vehicle->parameterManager();
+    if (!paramMgr || !paramMgr->parameterExists(ParameterManager::defaultComponentId, name)) {
+        return;
+    }
+
+    Fact* const fact = paramMgr->getParameter(ParameterManager::defaultComponentId, name);
+    if (!fact) {
+        return;
+    }
+
+    connect(fact, &Fact::vehicleUpdated, this, &VEGATelemetryModel::_onPowerParamUpdated, Qt::UniqueConnection);
+    if (!_confirmedPowerParams.contains(name)) {
+        _confirmedPowerParams.insert(name, fact->rawValue().toInt());
+    }
+}
+
+void VEGATelemetryModel::_onPowerParametersReadyChanged(bool ready)
+{
+    if (!ready) {
+        return;
+    }
+
+    for (const char* rawName : kPowerParamNames) {
+        _watchPowerParameter(QLatin1String(rawName));
+    }
+    _applyConfirmedPowerSettings();
+}
+
+void VEGATelemetryModel::_onPowerFactAdded(int componentId, Fact* fact)
+{
+    if (!fact || (componentId != ParameterManager::defaultComponentId)) {
+        return;
+    }
+
+    if (!isPowerParamName(fact->name())) {
+        return;
+    }
+
+    connect(fact, &Fact::vehicleUpdated, this, &VEGATelemetryModel::_onPowerParamUpdated, Qt::UniqueConnection);
+    if (!_confirmedPowerParams.contains(fact->name())) {
+        _confirmedPowerParams.insert(fact->name(), fact->rawValue().toInt());
+        _applyConfirmedPowerSettings();
+    }
+}
+
+void VEGATelemetryModel::_onPowerParamUpdated(const QVariant& value)
+{
+    auto* const fact = qobject_cast<Fact*>(sender());
+    if (!fact || !isPowerParamName(fact->name())) {
+        return;
+    }
+
+    _confirmedPowerParams.insert(fact->name(), value.toInt());
+    _applyConfirmedPowerSettings();
+}
+
+int VEGATelemetryModel::_confirmedPowerSetting(const QString& name, int fallback) const
+{
+    return _confirmedPowerParams.value(name, fallback);
+}
+
+void VEGATelemetryModel::_applyConfirmedPowerSettings()
+{
+    bool changed = false;
+
+    const int presMv = qMax(0, _confirmedPowerSetting(QStringLiteral("BATT_PRES_MV"), 500));
+    const double nextPresentMinV = static_cast<double>(presMv) / 1000.0;
+    const double nextWarnLowV =
+        static_cast<double>(qMax(0, _confirmedPowerSetting(QStringLiteral("BATT_WARN_LO_MV"), 10500))) / 1000.0;
+    const double nextCritLowV =
+        static_cast<double>(qMax(0, _confirmedPowerSetting(QStringLiteral("BATT_CRIT_LO_MV"), 9900))) / 1000.0;
+    const double nextWarnHighV =
+        static_cast<double>(qMax(0, _confirmedPowerSetting(QStringLiteral("BATT_WARN_HI_MV"), 12750))) / 1000.0;
+    const double nextCritHighV =
+        static_cast<double>(qMax(0, _confirmedPowerSetting(QStringLiteral("BATT_CRIT_HI_MV"), 13050))) / 1000.0;
+    const double nextMaxRippleMv =
+        static_cast<double>(qMax(0, _confirmedPowerSetting(QStringLiteral("BATT_RIPPLE_MV"), 600)));
+    const int nextAdcFullScaleMv =
+        qMax(0, _confirmedPowerSetting(QStringLiteral("BATT_ADC_FS_MV"), kPowerAdcFullScaleMv));
+    const int nextMaxDeltaMv = qMax(0, _confirmedPowerSetting(QStringLiteral("BATT_MAX_DV_MV"), kPowerMaxDeltaMv));
+
+    changed |= setTelemetryDouble(_powerPresentMinV, nextPresentMinV);
+    changed |= setTelemetryDouble(_powerWarnLowV, nextWarnLowV);
+    changed |= setTelemetryDouble(_powerCritLowV, nextCritLowV);
+    changed |= setTelemetryDouble(_powerWarnHighV, nextWarnHighV);
+    changed |= setTelemetryDouble(_powerCritHighV, nextCritHighV);
+    changed |= setTelemetryDouble(_powerMaxRippleMv, nextMaxRippleMv);
+    changed |= setTelemetryInt(_powerAdcFullScaleMv, nextAdcFullScaleMv);
+    changed |= setTelemetryInt(_powerMaxDeltaMv, nextMaxDeltaMv);
+
+    if (_sysStatusValid && !_telemetryStale) {
+        _sysStatusVoltageValid = (_lastSysStatusVoltageMv != UINT16_MAX) && (_lastSysStatusVoltageMv > 0U) &&
+                                 (static_cast<int>(_lastSysStatusVoltageMv) >= presMv);
+        _sysStatusVoltageV = _sysStatusVoltageValid ? (static_cast<double>(_lastSysStatusVoltageMv) / 1000.0) : 0.0;
+    }
+
+    changed |= _syncBatteryFromSources();
+    changed |= _updatePowerHealthView();
+
+    if (changed) {
+        emit telemetryChanged();
+    }
+}
+
 void VEGATelemetryModel::_connectPrimaryBatteryFallback()
 {
     if (!_vehicle) {
@@ -470,7 +704,44 @@ void VEGATelemetryModel::_resetLiveTelemetry()
     bool changed = false;
 
     _lastTelemetryTimer.invalidate();
+    _statsEmitTimer.invalidate();
+    _lastHeartbeatTimer.invalidate();
     changed |= setTelemetryBool(_telemetryStale, false);
+
+    _rxSeqInitialized = false;
+    _lastRxSeq = 0;
+    if (_hostRxCount != 0ULL) {
+        _hostRxCount = 0ULL;
+        changed = true;
+    }
+    if (_hostLossCount != 0ULL) {
+        _hostLossCount = 0ULL;
+        changed = true;
+    }
+    changed |= setTelemetryDouble(_hostLossPercent, 0.0);
+    _rxSampleTimestampsMs.clear();
+    changed |= setTelemetryDouble(_rxRateHz, 0.0);
+    if (_lastHeartbeatAgeMs != -1) {
+        _lastHeartbeatAgeMs = -1;
+        changed = true;
+    }
+    _prevHeartbeatClockMs = -1;
+    _prevHeartbeatIntervalMs = -1.0;
+    changed |= setTelemetryDouble(_heartbeatIntervalMs, 0.0);
+    changed |= setTelemetryDouble(_heartbeatJitterMs, 0.0);
+    _heartbeatJitterSamples = 0;
+
+    changed |= _clearCachedStreams();
+
+    if (changed) {
+        emit telemetryChanged();
+    }
+}
+
+bool VEGATelemetryModel::_clearCachedStreams()
+{
+    bool changed = false;
+
     changed |= setTelemetryBool(_armed, false);
     changed |= setTelemetryInt(_baseMode, 0);
     changed |= setTelemetryBool(_airspeedValid, false);
@@ -487,7 +758,12 @@ void VEGATelemetryModel::_resetLiveTelemetry()
     changed |= setTelemetryDouble(_cpuLoadPct, 0.0);
     changed |= setTelemetryDouble(_commDropRatePct, 0.0);
     changed |= setTelemetryInt(_commErrors, 0);
+    changed |= setTelemetryInt(_sysErrorsCount1, 0);
+    changed |= setTelemetryInt(_sysErrorsCount2, 0);
+    changed |= setTelemetryInt(_sysErrorsCount3, 0);
+    changed |= setTelemetryInt(_sysErrorsCount4, 0);
 
+    _lastSysStatusVoltageMv = UINT16_MAX;
     _sysStatusVoltageValid = false;
     _sysStatusVoltageV = 0.0;
     _sysStatusCurrentKnown = false;
@@ -502,6 +778,10 @@ void VEGATelemetryModel::_resetLiveTelemetry()
     changed |= setTelemetryDouble(_rollRateDegS, 0.0);
     changed |= setTelemetryDouble(_pitchRateDegS, 0.0);
     changed |= setTelemetryDouble(_yawRateDegS, 0.0);
+    changed |= setTelemetryBool(_attitudeTargetValid, false);
+    changed |= setTelemetryDouble(_rateSetpointRollDegS, 0.0);
+    changed |= setTelemetryDouble(_rateSetpointPitchDegS, 0.0);
+    changed |= setTelemetryDouble(_rateSetpointYawDegS, 0.0);
 
     changed |= setTelemetryBool(_imuTelemetryValid, false);
     changed |= setTelemetryVec3(_accelMss, QVector3D());
@@ -579,12 +859,23 @@ void VEGATelemetryModel::_resetLiveTelemetry()
     changed |= setTelemetryDouble(_taskMavRxUs, 0.0);
     changed |= setTelemetryBool(_taskMavTxValid, false);
     changed |= setTelemetryDouble(_taskMavTxUs, 0.0);
+    changed |= setTelemetryBool(_prearmMaskValid, false);
+    if (_prearmMask != 0U) {
+        _prearmMask = 0U;
+        changed = true;
+    }
+    if (!_prearmBlockers.isEmpty()) {
+        _prearmBlockers.clear();
+        changed = true;
+    }
+    changed |= setTelemetryBool(_sdStatusValid, false);
+    changed |= setTelemetryInt(_sdStatus, -1);
+    changed |= setTelemetryString(_sdStatusLabel, QStringLiteral("Unsupported"));
+    changed |= setTelemetryBool(_storSeqValid, false);
+    changed |= setTelemetryInt(_storSeq, 0);
 
     changed |= _updatePowerHealthView();
-
-    if (changed) {
-        emit telemetryChanged();
-    }
+    return changed;
 }
 
 void VEGATelemetryModel::_onMavlinkMessageReceived(const mavlink_message_t& message)
@@ -603,51 +894,66 @@ void VEGATelemetryModel::_onMavlinkMessageReceived(const mavlink_message_t& mess
     }
 
     bool changed = false;
+    bool rateSampled = false;
+    _trackIncomingMavlinkStats(message, changed);
 
     switch (message.msgid) {
         case MAVLINK_MSG_ID_HEARTBEAT:
             _markTelemetryFresh();
-            changed = _handleHeartbeat(message);
+            changed |= _handleHeartbeat(message);
             break;
         case MAVLINK_MSG_ID_SYS_STATUS:
             _markTelemetryFresh();
-            changed = _handleSysStatus(message);
+            changed |= _handleSysStatus(message);
             break;
         case MAVLINK_MSG_ID_ATTITUDE:
             _markTelemetryFresh();
-            changed = _handleAttitude(message);
+            changed |= _handleAttitude(message);
+            rateSampled = true;
+            break;
+        case MAVLINK_MSG_ID_ATTITUDE_TARGET:
+            _markTelemetryFresh();
+            changed |= _handleAttitudeTarget(message);
+            rateSampled = true;
             break;
         case MAVLINK_MSG_ID_HIGHRES_IMU:
             _markTelemetryFresh();
-            changed = _handleHighresImu(message);
+            changed |= _handleHighresImu(message);
             break;
         case MAVLINK_MSG_ID_SCALED_IMU:
             _markTelemetryFresh();
-            changed = _handleScaledImu(message);
+            changed |= _handleScaledImu(message);
             break;
         case MAVLINK_MSG_ID_GPS_RAW_INT:
             _markTelemetryFresh();
-            changed = _handleGpsRawInt(message);
+            changed |= _handleGpsRawInt(message);
             break;
         case MAVLINK_MSG_ID_GLOBAL_POSITION_INT:
             _markTelemetryFresh();
-            changed = _handleGlobalPositionInt(message);
+            changed |= _handleGlobalPositionInt(message);
             break;
         case MAVLINK_MSG_ID_VFR_HUD:
             _markTelemetryFresh();
-            changed = _handleVfrHud(message);
+            changed |= _handleVfrHud(message);
             break;
         case MAVLINK_MSG_ID_RC_CHANNELS:
             _markTelemetryFresh();
-            changed = _handleRcChannels(message);
+            changed |= _handleRcChannels(message);
             break;
         case MAVLINK_MSG_ID_SERVO_OUTPUT_RAW:
             _markTelemetryFresh();
-            changed = _handleServoOutputRaw(message);
+            changed |= _handleServoOutputRaw(message);
             break;
         case MAVLINK_MSG_ID_NAMED_VALUE_FLOAT:
             _markTelemetryFresh();
-            changed = _handleNamedValueFloat(message);
+            if (_handleNamedValueFloat(message)) {
+                changed = true;
+                rateSampled = true;
+            }
+            break;
+        case MAVLINK_MSG_ID_NAMED_VALUE_INT:
+            _markTelemetryFresh();
+            changed |= _handleNamedValueInt(message);
             break;
         case MAVLINK_MSG_ID_STATUSTEXT:
             _handleStatusText(message);
@@ -659,6 +965,57 @@ void VEGATelemetryModel::_onMavlinkMessageReceived(const mavlink_message_t& mess
     if (changed) {
         emit telemetryChanged();
     }
+    if (rateSampled) {
+        emit rateSampleArrived();
+    }
+}
+
+void VEGATelemetryModel::_pruneRxRateWindow(qint64 nowMs)
+{
+    while (!_rxSampleTimestampsMs.empty() && ((nowMs - _rxSampleTimestampsMs.front()) > 1000)) {
+        _rxSampleTimestampsMs.pop_front();
+    }
+}
+
+void VEGATelemetryModel::_trackIncomingMavlinkStats(const mavlink_message_t& message, bool& changed)
+{
+    if (!_rxClock.isValid()) {
+        _rxClock.start();
+    }
+    const qint64 nowMs = _rxClock.elapsed();
+
+    bool lossChanged = false;
+    if (!_rxSeqInitialized) {
+        _rxSeqInitialized = true;
+        _lastRxSeq = message.seq;
+    } else {
+        const uint8_t delta = static_cast<uint8_t>(message.seq - _lastRxSeq);
+        if (delta > 1U) {
+            const uint8_t gap = static_cast<uint8_t>(delta - 1U);
+            // Ignore backward/duplicate seq 0 injections in unit tests while catching real gaps.
+            if (gap <= 200U) {
+                _hostLossCount += gap;
+                lossChanged = true;
+            }
+        }
+        _lastRxSeq = message.seq;
+    }
+
+    ++_hostRxCount;
+    const quint64 totalExpected = _hostRxCount + _hostLossCount;
+    const double nextLossPct = (totalExpected > 0ULL)
+                                   ? (100.0 * static_cast<double>(_hostLossCount) / static_cast<double>(totalExpected))
+                                   : 0.0;
+    _hostLossPercent = nextLossPct;
+
+    _rxSampleTimestampsMs.push_back(nowMs);
+    _pruneRxRateWindow(nowMs);
+    _rxRateHz = static_cast<double>(_rxSampleTimestampsMs.size());
+    // Coalesce high-rate RX counter/rate notifications unless a packet gap occurred.
+    if (lossChanged || !_statsEmitTimer.isValid() || (_statsEmitTimer.elapsed() >= 250)) {
+        _statsEmitTimer.restart();
+        changed = true;
+    }
 }
 
 bool VEGATelemetryModel::_handleHeartbeat(const mavlink_message_t& message)
@@ -667,6 +1024,29 @@ bool VEGATelemetryModel::_handleHeartbeat(const mavlink_message_t& message)
     mavlink_msg_heartbeat_decode(&message, &hb);
 
     bool changed = false;
+    _lastHeartbeatTimer.restart();
+    if (_lastHeartbeatAgeMs != 0) {
+        _lastHeartbeatAgeMs = 0;
+        changed = true;
+    }
+    if (_rxClock.isValid()) {
+        const qint64 hbNowMs = _rxClock.elapsed();
+        if (_prevHeartbeatClockMs >= 0) {
+            const double intervalMs = static_cast<double>(hbNowMs - _prevHeartbeatClockMs);
+            changed |= setTelemetryDouble(_heartbeatIntervalMs, intervalMs);
+            if (_prevHeartbeatIntervalMs >= 0.0) {
+                const double instantJitter = std::abs(intervalMs - _prevHeartbeatIntervalMs);
+                const double nextJitter = (_heartbeatJitterSamples == 0)
+                                              ? instantJitter
+                                              : (_heartbeatJitterMs + ((instantJitter - _heartbeatJitterMs) / 4.0));
+                changed |= setTelemetryDouble(_heartbeatJitterMs, nextJitter);
+                ++_heartbeatJitterSamples;
+            }
+            _prevHeartbeatIntervalMs = intervalMs;
+        }
+        _prevHeartbeatClockMs = hbNowMs;
+    }
+
     changed |= setTelemetryInt(_systemStatus, static_cast<int>(hb.system_status));
     changed |= setTelemetryString(_systemStatusLabel, telemetrySystemStatusToString(hb.system_status));
     changed |= setTelemetryInt(_baseMode, static_cast<int>(hb.base_mode));
@@ -692,8 +1072,15 @@ bool VEGATelemetryModel::_handleSysStatus(const mavlink_message_t& message)
     changed |= setTelemetryDouble(_cpuLoadPct, static_cast<double>(sys.load) / 10.0);
     changed |= setTelemetryDouble(_commDropRatePct, static_cast<double>(sys.drop_rate_comm) / 100.0);
     changed |= setTelemetryInt(_commErrors, static_cast<int>(sys.errors_comm));
+    changed |= setTelemetryInt(_sysErrorsCount1, static_cast<int>(sys.errors_count1));
+    changed |= setTelemetryInt(_sysErrorsCount2, static_cast<int>(sys.errors_count2));
+    changed |= setTelemetryInt(_sysErrorsCount3, static_cast<int>(sys.errors_count3));
+    changed |= setTelemetryInt(_sysErrorsCount4, static_cast<int>(sys.errors_count4));
 
-    _sysStatusVoltageValid = (sys.voltage_battery != UINT16_MAX) && (sys.voltage_battery >= 500U);
+    _lastSysStatusVoltageMv = sys.voltage_battery;
+    const int presMv = qMax(0, _confirmedPowerSetting(QStringLiteral("BATT_PRES_MV"), 500));
+    _sysStatusVoltageValid = (sys.voltage_battery != UINT16_MAX) && (sys.voltage_battery > 0U) &&
+                             (static_cast<int>(sys.voltage_battery) >= presMv);
     _sysStatusVoltageV = _sysStatusVoltageValid ? (static_cast<double>(sys.voltage_battery) / 1000.0) : 0.0;
     _sysStatusCurrentKnown = (sys.current_battery != -1);
     _sysStatusCurrentA = _sysStatusCurrentKnown ? (static_cast<double>(sys.current_battery) * 0.01) : 0.0;
@@ -743,6 +1130,34 @@ bool VEGATelemetryModel::_handleAttitude(const mavlink_message_t& message)
         changed |= setTelemetryDouble(_yawRateDegS, qRadiansToDegrees(static_cast<double>(att.yawspeed)));
     }
 
+    return changed;
+}
+
+bool VEGATelemetryModel::_handleAttitudeTarget(const mavlink_message_t& message)
+{
+    mavlink_attitude_target_t target{};
+    mavlink_msg_attitude_target_decode(&message, &target);
+
+    bool changed = false;
+    bool finiteRate = false;
+    if (std::isfinite(target.body_roll_rate)) {
+        changed |=
+            setTelemetryDouble(_rateSetpointRollDegS, qRadiansToDegrees(static_cast<double>(target.body_roll_rate)));
+        finiteRate = true;
+    }
+    if (std::isfinite(target.body_pitch_rate)) {
+        changed |=
+            setTelemetryDouble(_rateSetpointPitchDegS, qRadiansToDegrees(static_cast<double>(target.body_pitch_rate)));
+        finiteRate = true;
+    }
+    if (std::isfinite(target.body_yaw_rate)) {
+        changed |=
+            setTelemetryDouble(_rateSetpointYawDegS, qRadiansToDegrees(static_cast<double>(target.body_yaw_rate)));
+        finiteRate = true;
+    }
+    if (finiteRate) {
+        changed |= setTelemetryBool(_attitudeTargetValid, true);
+    }
     return changed;
 }
 
@@ -894,9 +1309,8 @@ bool VEGATelemetryModel::_handleRcChannels(const mavlink_message_t& message)
     bool changed = false;
     _rcTimer.start();
     const uint16_t values[] = {
-        rc.chan1_raw, rc.chan2_raw, rc.chan3_raw, rc.chan4_raw,
-        rc.chan5_raw, rc.chan6_raw, rc.chan7_raw, rc.chan8_raw,
-        rc.chan9_raw, rc.chan10_raw, rc.chan11_raw, rc.chan12_raw,
+        rc.chan1_raw,  rc.chan2_raw,  rc.chan3_raw,  rc.chan4_raw,  rc.chan5_raw,  rc.chan6_raw,
+        rc.chan7_raw,  rc.chan8_raw,  rc.chan9_raw,  rc.chan10_raw, rc.chan11_raw, rc.chan12_raw,
         rc.chan13_raw, rc.chan14_raw, rc.chan15_raw, rc.chan16_raw,
     };
     QVariantList next;
@@ -952,18 +1366,81 @@ bool VEGATelemetryModel::_handleNamedValueFloat(const mavlink_message_t& message
     }
 
     const QString name = extractTelemetryNvfName(nvf.name, sizeof(nvf.name));
-    const double val = static_cast<double>(nvf.value);
+    return _applyNamedMetric(name, static_cast<double>(nvf.value), 0, false);
+}
+
+bool VEGATelemetryModel::_handleNamedValueInt(const mavlink_message_t& message)
+{
+    mavlink_named_value_int_t nvi{};
+    mavlink_msg_named_value_int_decode(&message, &nvi);
+
+    const QString name = extractTelemetryNvfName(nvi.name, sizeof(nvi.name));
+    return _applyNamedMetric(name, static_cast<double>(nvi.value), nvi.value, true);
+}
+
+bool VEGATelemetryModel::_applyNamedMetric(const QString& name, double val, qint32 intVal, bool isInt)
+{
+    if (!isInt && !std::isfinite(val)) {
+        return false;
+    }
+
     bool changed = false;
 
     if (name == QLatin1String("SBUS_STATE")) {
-        if (val < 0.0 || val > 7.0 || std::trunc(val) != val) {
+        if (isInt) {
+            if ((intVal < 0) || (intVal > 7)) {
+                return false;
+            }
+            _sbusTimer.start();
+            return setTelemetryInt(_sbusState, static_cast<int>(intVal));
+        }
+        if ((val < 0.0) || (val > 7.0) || (std::trunc(val) != val)) {
             return false;
         }
         _sbusTimer.start();
         return setTelemetryInt(_sbusState, static_cast<int>(val));
     }
+
+    if (name == QLatin1String("PREARM_MSK")) {
+        quint32 nextMask = 0U;
+        if (isInt) {
+            nextMask = static_cast<quint32>(intVal);
+        } else {
+            if ((val < 0.0) || (val > 4294967295.0) || (std::trunc(val) != val)) {
+                return false;
+            }
+            nextMask = static_cast<quint32>(std::llround(val));
+        }
+        const bool wasValid = _prearmMaskValid;
+        changed |= setTelemetryBool(_healthMetricsValid, true);
+        changed |= setTelemetryBool(_prearmMaskValid, true);
+        if (!wasValid || (_prearmMask != nextMask)) {
+            _prearmMask = nextMask;
+            _prearmBlockers = decodePrearmMask(nextMask);
+            changed = true;
+        }
+        return changed;
+    }
+
+    if (name == QLatin1String("SD_STATUS")) {
+        const int statusCode = isInt ? static_cast<int>(intVal) : static_cast<int>(std::lround(val));
+        changed |= setTelemetryBool(_healthMetricsValid, true);
+        changed |= setTelemetryBool(_sdStatusValid, true);
+        changed |= setTelemetryInt(_sdStatus, statusCode);
+        changed |= setTelemetryString(_sdStatusLabel, telemetrySdStatusToString(statusCode));
+        return changed;
+    }
+
+    if (name == QLatin1String("STOR_SEQ")) {
+        const int seq = isInt ? static_cast<int>(intVal) : static_cast<int>(std::lround(val));
+        changed |= setTelemetryBool(_healthMetricsValid, true);
+        changed |= setTelemetryBool(_storSeqValid, true);
+        changed |= setTelemetryInt(_storSeq, seq);
+        return changed;
+    }
+
     if (name == QLatin1String("SYS_HLTH")) {
-        const int code = static_cast<int>(std::lround(val));
+        const int code = isInt ? static_cast<int>(intVal) : static_cast<int>(std::lround(val));
         changed |= setTelemetryBool(_healthMetricsValid, true);
         changed |= setTelemetryBool(_sysHealthValid, true);
         changed |= setTelemetryInt(_sysHealthCode, code);
@@ -1018,6 +1495,15 @@ bool VEGATelemetryModel::_handleNamedValueFloat(const mavlink_message_t& message
         changed |= setTelemetryBool(_healthMetricsValid, true);
         changed |= setTelemetryBool(_taskMavTxValid, true);
         changed |= setTelemetryDouble(_taskMavTxUs, val);
+    } else if (name == QLatin1String("SP_RLL")) {
+        changed |= setTelemetryBool(_attitudeTargetValid, true);
+        changed |= setTelemetryDouble(_rateSetpointRollDegS, qRadiansToDegrees(val));
+    } else if (name == QLatin1String("SP_PIT")) {
+        changed |= setTelemetryBool(_attitudeTargetValid, true);
+        changed |= setTelemetryDouble(_rateSetpointPitchDegS, qRadiansToDegrees(val));
+    } else if (name == QLatin1String("SP_YAW")) {
+        changed |= setTelemetryBool(_attitudeTargetValid, true);
+        changed |= setTelemetryDouble(_rateSetpointYawDegS, qRadiansToDegrees(val));
     }
 
     return changed;
@@ -1058,7 +1544,7 @@ void VEGATelemetryModel::_onBatteriesChanged()
 
 void VEGATelemetryModel::_onFallbackBatteryChanged()
 {
-    if (!_vehicle || !_linkActive) {
+    if (!_vehicle || !_linkActive || _telemetryStale) {
         return;
     }
 
@@ -1080,21 +1566,25 @@ bool VEGATelemetryModel::_syncBatteryFromSources()
     bool nextRemainingValid = false;
     int nextRemainingPct = -1;
 
-    if (_sysStatusVoltageValid) {
+    if (!_linkActive || _telemetryStale) {
+        nextVoltageValid = false;
+    } else if (_sysStatusVoltageValid) {
         nextVoltageValid = true;
         nextVoltageV = _sysStatusVoltageV;
-    } else if (_fallbackBattery && _fallbackBattery->voltage()) {
+    } else if (!_sysStatusValid && _fallbackBattery && _fallbackBattery->voltage()) {
         const double fallbackV = _fallbackBattery->voltage()->rawValue().toDouble();
-        if (std::isfinite(fallbackV) && (fallbackV >= kPowerMinValidV)) {
+        if (std::isfinite(fallbackV) && (fallbackV >= _powerPresentMinV)) {
             nextVoltageValid = true;
             nextVoltageV = fallbackV;
         }
     }
 
-    if (_sysStatusCurrentKnown) {
+    if (!_linkActive || _telemetryStale) {
+        nextCurrentValid = false;
+    } else if (_sysStatusCurrentKnown) {
         nextCurrentValid = true;
         nextCurrentA = _sysStatusCurrentA;
-    } else if (_fallbackBattery && _fallbackBattery->current()) {
+    } else if (!_sysStatusValid && _fallbackBattery && _fallbackBattery->current()) {
         const double fallbackA = _fallbackBattery->current()->rawValue().toDouble();
         if (std::isfinite(fallbackA) && (fallbackA >= 0.0)) {
             nextCurrentValid = true;
@@ -1102,10 +1592,12 @@ bool VEGATelemetryModel::_syncBatteryFromSources()
         }
     }
 
-    if (_sysStatusRemainingKnown) {
+    if (!_linkActive || _telemetryStale) {
+        nextRemainingValid = false;
+    } else if (_sysStatusRemainingKnown) {
         nextRemainingValid = true;
         nextRemainingPct = _sysStatusRemainingPct;
-    } else if (_fallbackBattery && _fallbackBattery->percentRemaining()) {
+    } else if (!_sysStatusValid && _fallbackBattery && _fallbackBattery->percentRemaining()) {
         const double fallbackPct = _fallbackBattery->percentRemaining()->rawValue().toDouble();
         if (std::isfinite(fallbackPct) && (fallbackPct >= 0.0) && (fallbackPct <= 100.0)) {
             nextRemainingValid = true;
@@ -1129,42 +1621,49 @@ bool VEGATelemetryModel::_updatePowerHealthView()
     QString nextLabel = QStringLiteral("Unknown");
     QString nextDetail = QStringLiteral("Awaiting SYS_STATUS power telemetry");
 
-    if (!_linkActive || !_sysStatusValid) {
+    if (!_linkActive || _telemetryStale || !_sysStatusValid) {
         nextState = PowerHealthState::Unknown;
         nextLabel = QStringLiteral("Unknown");
-        nextDetail = _linkActive ? tr("Awaiting SYS_STATUS power telemetry") : tr("Link inactive");
+        if (!_linkActive) {
+            nextDetail = tr("Link inactive");
+        } else if (_telemetryStale) {
+            nextDetail = tr("Telemetry stale — cached power readings cleared");
+        } else {
+            nextDetail = tr("Awaiting SYS_STATUS power telemetry");
+        }
     } else if (!_batteryVoltageValid) {
         nextState = PowerHealthState::NotDetected;
         nextLabel = QStringLiteral("Not Detected");
-        nextDetail = tr("QGC threshold view: battery voltage below 0.50 V or UINT16_MAX (bench USB / no divider)");
-    } else if ((_batteryVoltageV < kPowerCritLowV) || (_batteryVoltageV > kPowerCritHighV)) {
+        nextDetail = tr("Voltage below %1 V presence threshold or UINT16_MAX (bench USB / no divider)")
+                         .arg(_powerPresentMinV, 0, 'f', 2);
+    } else if ((_batteryVoltageV < _powerCritLowV) || (_batteryVoltageV > _powerCritHighV)) {
         nextState = PowerHealthState::Critical;
         nextLabel = QStringLiteral("Critical");
-        nextDetail = tr("QGC threshold view: %1 V outside critical 3S limits (%2–%3 V)")
+        nextDetail = tr("Pack %1 V outside critical limits (%2–%3 V)")
                          .arg(_batteryVoltageV, 0, 'f', 2)
-                         .arg(kPowerCritLowV, 0, 'f', 2)
-                         .arg(kPowerCritHighV, 0, 'f', 2);
-    } else if ((_batteryVoltageV < kPowerWarnLowV) || (_batteryVoltageV > kPowerWarnHighV) ||
-               (_powerRippleValid && (_powerRippleMv >= kPowerMaxRippleMv))) {
+                         .arg(_powerCritLowV, 0, 'f', 2)
+                         .arg(_powerCritHighV, 0, 'f', 2);
+    } else if ((_batteryVoltageV < _powerWarnLowV) || (_batteryVoltageV > _powerWarnHighV) ||
+               (_powerRippleValid && (_powerRippleMv >= _powerMaxRippleMv))) {
         nextState = PowerHealthState::Warning;
         nextLabel = QStringLiteral("Warning");
-        if (_powerRippleValid && (_powerRippleMv >= kPowerMaxRippleMv)) {
-            nextDetail = tr("QGC threshold view: ripple %1 mV exceeds %2 mV limit")
+        if (_powerRippleValid && (_powerRippleMv >= _powerMaxRippleMv)) {
+            nextDetail = tr("Ripple %1 mV exceeds %2 mV threshold")
                              .arg(_powerRippleMv, 0, 'f', 0)
-                             .arg(kPowerMaxRippleMv, 0, 'f', 0);
+                             .arg(_powerMaxRippleMv, 0, 'f', 0);
         } else {
-            nextDetail = tr("QGC threshold view: %1 V outside normal 3S window (%2–%3 V)")
+            nextDetail = tr("Pack %1 V outside normal window (%2–%3 V)")
                              .arg(_batteryVoltageV, 0, 'f', 2)
-                             .arg(kPowerWarnLowV, 0, 'f', 2)
-                             .arg(kPowerWarnHighV, 0, 'f', 2);
+                             .arg(_powerWarnLowV, 0, 'f', 2)
+                             .arg(_powerWarnHighV, 0, 'f', 2);
         }
     } else {
         nextState = PowerHealthState::Normal;
         nextLabel = QStringLiteral("Normal");
-        nextDetail = tr("QGC threshold view: %1 V within normal 3S limits (%2–%3 V)")
+        nextDetail = tr("Pack %1 V within normal window (%2–%3 V)")
                          .arg(_batteryVoltageV, 0, 'f', 2)
-                         .arg(kPowerWarnLowV, 0, 'f', 2)
-                         .arg(kPowerWarnHighV, 0, 'f', 2);
+                         .arg(_powerWarnLowV, 0, 'f', 2)
+                         .arg(_powerWarnHighV, 0, 'f', 2);
     }
 
     bool changed = false;
@@ -1205,10 +1704,28 @@ void VEGATelemetryModel::_onStaleWatchdogTimeout()
         return;
     }
 
+    bool changed = false;
+    if (_rxClock.isValid()) {
+        _pruneRxRateWindow(_rxClock.elapsed());
+        changed |= setTelemetryDouble(_rxRateHz, static_cast<double>(_rxSampleTimestampsMs.size()));
+    }
+    if (_lastHeartbeatTimer.isValid()) {
+        const qint64 nextHbAge = _lastHeartbeatTimer.elapsed();
+        if (_lastHeartbeatAgeMs != nextHbAge) {
+            _lastHeartbeatAgeMs = nextHbAge;
+            changed = true;
+        }
+    }
+
     const bool nowStale = (_lastTelemetryTimer.elapsed() >= _staleTimeoutMs);
-    bool changed = setTelemetryBool(_telemetryStale, nowStale);
+    const bool transitionedStale = (nowStale && !_telemetryStale);
+    changed |= setTelemetryBool(_telemetryStale, nowStale);
+    if (transitionedStale) {
+        changed |= _clearCachedStreams();
+    }
+
     // Other MAVLink streams can remain live while RC samples stop.
-    if (nowStale || (_rcTimer.isValid() && _rcTimer.elapsed() >= 500)) {
+    if (nowStale || (_rcTimer.isValid() && _rcTimer.elapsed() >= 1500)) {
         _rcTimer.invalidate();
         _rcChannels.clear();
         changed |= setTelemetryBool(_rcTelemetryValid, false);
@@ -1307,8 +1824,8 @@ void VEGATelemetryModel::_onMissionItemsAvailable(bool removeAllRequested)
     }
     MissionManager* const missionMgr = _vehicle ? _vehicle->missionManager() : nullptr;
     _missionItemCount = missionMgr ? static_cast<int>(missionMgr->missionItems().count()) : 0;
-    _missionSyncStatus = (_missionItemCount == 1) ? tr("Synced (1 item)")
-                                                  : tr("Synced (%1 items)").arg(_missionItemCount);
+    _missionSyncStatus =
+        (_missionItemCount == 1) ? tr("Synced (1 item)") : tr("Synced (%1 items)").arg(_missionItemCount);
     emit missionStatusChanged();
 }
 

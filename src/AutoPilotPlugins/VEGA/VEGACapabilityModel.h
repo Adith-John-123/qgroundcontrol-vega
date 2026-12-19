@@ -44,6 +44,9 @@ class VEGACapabilityModel : public QObject
     Q_PROPERTY(QString frameClassLabel READ frameClassLabel NOTIFY capabilitiesChanged)
     Q_PROPERTY(int frameTypeValue READ frameTypeValue NOTIFY capabilitiesChanged)
     Q_PROPERTY(QString frameTypeLabel READ frameTypeLabel NOTIFY capabilitiesChanged)
+    Q_PROPERTY(int brdRotValue READ brdRotValue NOTIFY capabilitiesChanged)
+    Q_PROPERTY(QString brdRotLabel READ brdRotLabel NOTIFY capabilitiesChanged)
+    Q_PROPERTY(int storSeq READ storSeq NOTIFY capabilitiesChanged)
     Q_PROPERTY(QString frameDetail READ frameDetail NOTIFY capabilitiesChanged)
 
     // Sensors
@@ -78,10 +81,13 @@ class VEGACapabilityModel : public QObject
     Q_PROPERTY(QString motorOutputDetail READ motorOutputDetail NOTIFY capabilitiesChanged)
     Q_PROPERTY(CapabilityState armingState READ armingState NOTIFY capabilitiesChanged)
     Q_PROPERTY(QString armingDetail READ armingDetail NOTIFY capabilitiesChanged)
+    Q_PROPERTY(bool prearmCheckBlocked READ prearmCheckBlocked NOTIFY capabilitiesChanged)
     Q_PROPERTY(CapabilityState sysHealthState READ sysHealthState NOTIFY capabilitiesChanged)
     Q_PROPERTY(QString sysHealthDetail READ sysHealthDetail NOTIFY capabilitiesChanged)
     Q_PROPERTY(CapabilityState missionState READ missionState NOTIFY capabilitiesChanged)
     Q_PROPERTY(QString missionDetail READ missionDetail NOTIFY capabilitiesChanged)
+    Q_PROPERTY(bool missionFenceSupported READ missionFenceSupported NOTIFY capabilitiesChanged)
+    Q_PROPERTY(bool flightTerminationSupported READ flightTerminationSupported NOTIFY capabilitiesChanged)
     Q_PROPERTY(CapabilityState tuningState READ tuningState NOTIFY capabilitiesChanged)
     Q_PROPERTY(QString tuningDetail READ tuningDetail NOTIFY capabilitiesChanged)
 
@@ -137,6 +143,12 @@ public:
     int frameTypeValue() const { return _frameTypeValue; }
 
     QString frameTypeLabel() const { return _frameTypeLabel; }
+
+    int brdRotValue() const { return _brdRotValue; }
+
+    QString brdRotLabel() const { return _brdRotLabel; }
+
+    int storSeq() const { return _storSeq; }
 
     QString frameDetail() const { return _frameDetail; }
 
@@ -194,6 +206,8 @@ public:
 
     QString armingDetail() const { return _armingDetail; }
 
+    bool prearmCheckBlocked() const { return _prearmCheckBlocked; }
+
     CapabilityState sysHealthState() const { return _sysHealthState; }
 
     QString sysHealthDetail() const { return _sysHealthDetail; }
@@ -201,6 +215,10 @@ public:
     CapabilityState missionState() const { return _missionState; }
 
     QString missionDetail() const { return _missionDetail; }
+
+    bool missionFenceSupported() const { return _missionFenceSupported; }
+
+    bool flightTerminationSupported() const { return _flightTerminationSupported; }
 
     CapabilityState tuningState() const { return _tuningState; }
 
@@ -236,8 +254,7 @@ private:
     QHash<QString, QVariant> _confirmedWatchedParams;
 
     bool _sysStatusReceived = false;
-    bool _sysStatusVoltageValid = false;
-    double _sysStatusVoltageV = 0.0;
+    uint16_t _lastSysStatusVoltageMv = UINT16_MAX;
     bool _sysStatusCurrentKnown = false;
     bool _sysStatusPercentKnown = false;
     bool _heartbeatReceived = false;
@@ -246,6 +263,8 @@ private:
     int _sysHlthCode = -1;
     bool _rcChannelsReceived = false;
     int _lastRcChannelCount = 0;
+    bool _liveAutopilotCapabilitiesKnown = false;
+    uint64_t _liveAutopilotCapabilityBits = 0;
 
     CapabilityState _connectionState = CapabilityState::Unknown;
     QString _connectionDetail;
@@ -265,6 +284,9 @@ private:
     QString _frameClassLabel;
     int _frameTypeValue = -1;
     QString _frameTypeLabel;
+    int _brdRotValue = 0;
+    QString _brdRotLabel;
+    int _storSeq = 0;
     QString _frameDetail;
 
     CapabilityState _imuState = CapabilityState::Unknown;
@@ -296,10 +318,13 @@ private:
     QString _motorOutputDetail;
     CapabilityState _armingState = CapabilityState::Unsupported;
     QString _armingDetail;
+    bool _prearmCheckBlocked = false;
     CapabilityState _sysHealthState = CapabilityState::Unknown;
     QString _sysHealthDetail;
     CapabilityState _missionState = CapabilityState::Unknown;
     QString _missionDetail;
+    bool _missionFenceSupported = false;
+    bool _flightTerminationSupported = false;
     CapabilityState _tuningState = CapabilityState::Unsupported;
     QString _tuningDetail;
 };

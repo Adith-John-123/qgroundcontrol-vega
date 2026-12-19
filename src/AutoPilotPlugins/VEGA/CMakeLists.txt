@@ -8,10 +8,18 @@ target_sources(
     PRIVATE
         VEGAAutoPilotPlugin.cc
         VEGAAutoPilotPlugin.h
+        VEGACalibrationController.cc
+        VEGACalibrationController.h
         VEGACapabilityModel.cc
         VEGACapabilityModel.h
         VEGADiagnosticsModel.cc
         VEGADiagnosticsModel.h
+        VEGAFlasherController.cc
+        VEGAFlasherController.h
+        VEGAMotorController.cc
+        VEGAMotorController.h
+        VEGAOnboardLogController.cc
+        VEGAOnboardLogController.h
         VEGAParameterController.cc
         VEGAParameterController.h
         VEGASessionAnalytics.cc
@@ -20,6 +28,8 @@ target_sources(
         VEGATelemetryLogAnalyzer.h
         VEGATelemetryModel.cc
         VEGATelemetryModel.h
+        VEGATuningController.cc
+        VEGATuningController.h
         VEGAVehicleComponent.cc
         VEGAVehicleComponent.h
 )

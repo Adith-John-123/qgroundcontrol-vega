@@ -8,10 +8,14 @@ VEGAPageShell {
     id: root
     objectName: "vegaSummary_root"
 
+    signal navigateToSection(string sectionId)
+
     property var activeVehicle: null
     property var capabilities: null
     property var telemetry: null
     property var parameterController: null
+
+    property bool _prearmExpanded: false
 
     readonly property bool _hasCaps: root.capabilities !== null
     readonly property bool _hasTelemetry: root.telemetry !== null
@@ -20,6 +24,55 @@ VEGAPageShell {
                                          : (root.activeVehicle && root.activeVehicle.autopilotPlugin
                                                 ? root.activeVehicle.autopilotPlugin.parameterController
                                                 : null)
+    readonly property bool _prearmBlocked: (root._hasCaps && root.capabilities.prearmCheckBlocked) ||
+                                           (root._hasTelemetry && root.telemetry.prearmMaskValid &&
+                                            root.telemetry.prearmMask !== 0)
+    readonly property var _unlockEntry: root._controller ? root._controller.entryForName("FLIGHT_UNLOCK") : null
+    readonly property var _motorEnableEntry: root._controller ? root._controller.entryForName("MOTOR_ENABLE") : null
+    readonly property bool _canNormalArm: root._hasTelemetry && root.telemetry.linkActive && !root.telemetry.telemetryStale &&
+                                          !root.telemetry.armed && root.telemetry.prearmMaskValid &&
+                                          root.telemetry.prearmMask === 0 &&
+                                          root._unlockEntry !== null && root._unlockEntry.confirmedValue !== 0 &&
+                                          root._motorEnableEntry !== null && root._motorEnableEntry.confirmedValue !== 0
+    readonly property var _prearmBlockers: (root._hasTelemetry && root.telemetry.prearmMaskValid)
+                                               ? root.telemetry.prearmBlockers
+                                               : []
+    readonly property string _prearmMaskHex: (root._hasTelemetry && root.telemetry.prearmMaskValid)
+                                                 ? "0x" + root.telemetry.prearmMask.toString(16).toUpperCase().padStart(4, "0")
+                                                 : ""
+    readonly property string _systemHealthSummaryValue: {
+        if (!root._hasTelemetry || !root.telemetry.linkActive) {
+            return qsTr("Disconnected")
+        }
+        if (root.telemetry.telemetryStale) {
+            return qsTr("Telemetry Stale")
+        }
+        if (root.telemetry.sysHealthValid && root.telemetry.sysHealthCode >= 2) {
+            return qsTr("Critical · %1").arg(root.telemetry.sysHealthLabel)
+        }
+        if (root.telemetry.sysHealthValid && root.telemetry.sysHealthCode === 1) {
+            return root._prearmBlocked ? qsTr("Warning · Pre-Arm Blocked") : qsTr("Warning")
+        }
+        if (root._prearmBlocked) {
+            return qsTr("Standby · Pre-Arm Blocked")
+        }
+        if (root.telemetry.sysHealthValid) {
+            return root.telemetry.sysHealthLabel
+        }
+        return root._hasCaps ? root.capabilities.sysHealthLabel : qsTr("Awaiting HEARTBEAT")
+    }
+    readonly property color _systemHealthSummaryColor: {
+        if (!root._hasTelemetry || !root.telemetry.linkActive) {
+            return VEGATheme.muted
+        }
+        if (root.telemetry.telemetryStale || (root.telemetry.sysHealthValid && root.telemetry.sysHealthCode >= 2)) {
+            return VEGATheme.errorText
+        }
+        if (root._prearmBlocked || (root.telemetry.sysHealthValid && root.telemetry.sysHealthCode === 1)) {
+            return VEGATheme.warningText
+        }
+        return VEGATheme.textPrimary
+    }
     readonly property bool _twoColSummary: root.width >= VEGATheme.twoColBreakpoint
     readonly property bool _twoColHardware: root.width >= VEGATheme.subgridBreakpoint
     readonly property real _summaryLabelWidth: Math.round(ScreenTools.defaultFontPixelWidth * 20)
@@ -84,7 +137,9 @@ VEGAPageShell {
         {
             label: qsTr("Arming"),
             value: "",
-            detail: root._hasCaps ? root.capabilities.armingDetail : qsTr("Arming checks unsupported"),
+            detail: root._hasCaps
+                        ? root.capabilities.armingDetail
+                        : qsTr("Arming and ESC outputs are locked off in this bench build (RAM-only firmware)."),
             state: root._hasCaps ? root.capabilities.armingState : VEGACapabilityModel.Unknown
         },
         {
@@ -109,8 +164,14 @@ VEGAPageShell {
 
     VEGAPhaseNoticeBanner {
         Layout.fillWidth: true
-        title: qsTr("RAM-only configuration")
-        message: qsTr("This bench build disables arming, mode selection and PWM. Parameter changes and missions are lost on reboot.")
+        title: (root._controller && !root._controller.calVolatile)
+                   ? ((root._controller.hasRebootRequired || (root._hasTelemetry && root.telemetry.prearmRebootRequired))
+                          ? qsTr("Flash persistence active · Reboot required")
+                          : qsTr("A/B NOR flash persistence active"))
+                   : qsTr("RAM-only / storage fallback configuration")
+        message: (root._controller && !root._controller.calVolatile)
+                     ? qsTr("Parameter changes apply in active RAM first; click Save Parameters to Flash (MAV_CMD_PREFLIGHT_STORAGE) to persist across reboot. Arming requires FLIGHT_UNLOCK = 1, MOTOR_ENABLE = 1, and PREARM_MSK = 0x0000.")
+                     : qsTr("U5 flash storage unavailable or fallback active. Parameter changes and missions reset on reboot until flash is committed.")
     }
 
     GridLayout {
@@ -186,13 +247,56 @@ VEGAPageShell {
             }
 
             VEGAKeyValueRow {
-                label: qsTr("Parameter storage (RAM-only)")
-                value: root._controller
-                           ? qsTr("%1/%2 loaded (%3)")
-                                 .arg(root._controller.loadedCount)
-                                 .arg(root._controller.expectedCount)
-                                 .arg(root._controller.readStateLabel)
-                           : qsTr("Unavailable")
+                label: qsTr("Parameter storage")
+                valueObjectName: "vegaSummary_paramStorageValue"
+                value: {
+                    if (!root._controller) {
+                        return qsTr("Unavailable")
+                    }
+                    const base = qsTr("%1/%2 (%3)")
+                                     .arg(root._controller.loadedCount)
+                                     .arg(root._controller.expectedCount)
+                                     .arg(root._controller.readStateLabel)
+                    if (!root._controller.calVolatile) {
+                        if (root._controller.flashDirtyCount > 0) {
+                            return qsTr("%1 · seq %2 · %3 unsaved to flash")
+                                       .arg(base)
+                                       .arg(root._controller.storSeq)
+                                       .arg(root._controller.flashDirtyCount)
+                        }
+                        return qsTr("%1 · flash seq %2").arg(base).arg(root._controller.storSeq)
+                    }
+                    if (root._controller.dirtyCount > 0) {
+                        return qsTr("%1 · %2 unsaved").arg(base).arg(root._controller.dirtyCount)
+                    }
+                    return base
+                }
+                valueColor: (root._controller && (root._controller.dirtyCount > 0 || root._controller.flashDirtyCount > 0 ||
+                                                 root._controller.hasRebootRequired))
+                                ? VEGATheme.warningText
+                                : VEGATheme.textPrimary
+                detail: {
+                    if (!root._controller) {
+                        return ""
+                    }
+                    if (!root._controller.calVolatile) {
+                        if (root._controller.hasRebootRequired ||
+                            (root._hasTelemetry && root.telemetry.prearmRebootRequired)) {
+                            return qsTr("U5 A/B flash active · Reboot required to apply frame/orientation changes")
+                        }
+                        if (root._controller.storageFallbackActive) {
+                            return qsTr("U5 flash blank/fallback (PREARM 0x0800) · save defaults to clear")
+                        }
+                        return root._controller.flashDirtyCount > 0
+                                   ? qsTr("U5 A/B flash active · %1 RAM change(s) pending Save to Flash")
+                                         .arg(root._controller.flashDirtyCount)
+                                   : qsTr("U5 A/B flash synced (CAL_VOLATILE = 0)")
+                    }
+                    return root._controller.dirtyCount > 0
+                               ? qsTr("Volatile RAM table · %1 unapplied local draft(s)")
+                                     .arg(root._controller.dirtyCount)
+                               : qsTr("Volatile RAM table · changes reset on power cycle")
+                }
                 labelColumnWidth: root._summaryLabelWidth
                 showDivider: false
             }
@@ -208,7 +312,10 @@ VEGAPageShell {
 
             VEGAKeyValueRow {
                 label: qsTr("System health")
-                value: root._hasCaps ? root.capabilities.sysHealthDetail : qsTr("Awaiting HEARTBEAT")
+                valueObjectName: "vegaSummary_systemHealthValue"
+                value: root._systemHealthSummaryValue
+                valueColor: root._systemHealthSummaryColor
+                detail: root._hasCaps ? root.capabilities.sysHealthDetail : qsTr("Awaiting HEARTBEAT")
                 labelColumnWidth: root._summaryLabelWidth
                 showDivider: true
             }
@@ -315,7 +422,153 @@ VEGAPageShell {
                     return qsTr("%1 · %2").arg(root.telemetry.flightModeLabel).arg(state)
                 }
                 labelColumnWidth: root._summaryLabelWidth
+                showDivider: true
+            }
+
+            VEGAKeyValueRow {
+                label: qsTr("MAVLink RX / packet loss")
+                valueObjectName: "vegaSummary_linkStatsValue"
+                value: {
+                    if (!root._hasTelemetry || !root.telemetry.linkActive) {
+                        return qsTr("Unavailable")
+                    }
+                    const hbAgeText = (root.telemetry.lastHeartbeatAgeMs >= 0)
+                                          ? qsTr("%1 ms").arg(root.telemetry.lastHeartbeatAgeMs)
+                                          : qsTr("--")
+                    return qsTr("%1 Hz · %2% loss · HB %3")
+                               .arg(root.telemetry.rxRateHz.toFixed(1))
+                               .arg(root.telemetry.hostLossPercent.toFixed(1))
+                               .arg(hbAgeText)
+                }
+                valueColor: (root._hasTelemetry && root.telemetry.linkActive)
+                                ? (root.telemetry.hostLossPercent >= 5.0 ? VEGATheme.warningText : VEGATheme.textPrimary)
+                                : VEGATheme.muted
+                detail: (root._hasTelemetry && root.telemetry.linkActive)
+                            ? qsTr("Host RX %1 pkts (%2 lost) · HB jitter %3 ms")
+                                  .arg(root.telemetry.hostRxCount)
+                                  .arg(root.telemetry.hostLossCount)
+                                  .arg(root.telemetry.heartbeatJitterMs.toFixed(1))
+                            : qsTr("Awaiting active MAVLink link")
+                labelColumnWidth: root._summaryLabelWidth
                 showDivider: false
+            }
+        }
+
+        VEGACard {
+            objectName: "vegaSummary_prearmCard"
+            Layout.fillWidth: true
+            Layout.columnSpan: root._twoColSummary ? 2 : 1
+            title: qsTr("Pre-Arm Blockers (PREARM_MSK)")
+            subtitle: {
+                if (!root._hasTelemetry || !root.telemetry.linkActive || root.telemetry.telemetryStale) {
+                    return qsTr("Awaiting live PREARM_MSK (#252) and SYS_STATUS telemetry")
+                }
+                if (root.telemetry.prearmMaskValid) {
+                    return root.telemetry.prearmMask === 0
+                               ? qsTr("PREARM_MSK 0x0000 · All firmware pre-arm check bits clear")
+                               : qsTr("PREARM_MSK %1 · %2 active firmware pre-arm blocker(s)")
+                                     .arg(root._prearmMaskHex)
+                                     .arg(root._prearmBlockers.length)
+                }
+                return root._prearmBlocked
+                           ? qsTr("SYS_STATUS reports pre-arm checks failing (awaiting PREARM_MSK bitmask)")
+                           : qsTr("Awaiting PREARM_MSK (#252 NAMED_VALUE_INT)")
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: VEGATheme.controlGap
+
+                QGCLabel {
+                    Layout.fillWidth: true
+                    text: {
+                        if (!root._hasTelemetry || !root.telemetry.linkActive || root.telemetry.telemetryStale) {
+                            return qsTr("Pre-arm bitmask unavailable")
+                        }
+                        if (root.telemetry.prearmMaskValid) {
+                            if (root.telemetry.prearmMask === 0) {
+                                return qsTr("Clear (0x0000) — no blockers reported")
+                            }
+                            return qsTr("%1 active blocker(s) decoded (%2)")
+                                       .arg(root._prearmBlockers.length)
+                                       .arg(root._prearmMaskHex)
+                        }
+                        return root._prearmBlocked
+                                   ? qsTr("Pre-arm blocked in SYS_STATUS")
+                                   : qsTr("Bitmask not yet received")
+                    }
+                    color: root._prearmBlocked ? VEGATheme.warningText : VEGATheme.textPrimary
+                    font.bold: true
+                    wrapMode: Text.WordWrap
+                }
+
+                QGCButton {
+                    objectName: "vegaSummary_prearmToggle"
+                    text: root._prearmExpanded
+                              ? qsTr("Hide Blockers")
+                              : qsTr("Inspect Blockers (%1)").arg(root._prearmBlockers.length)
+                    enabled: root._prearmBlockers.length > 0
+                    onClicked: root._prearmExpanded = !root._prearmExpanded
+                }
+            }
+
+            ColumnLayout {
+                objectName: "vegaSummary_prearmDrawer"
+                Layout.fillWidth: true
+                visible: root._prearmExpanded && root._prearmBlockers.length > 0
+                spacing: VEGATheme.rowSpacing
+
+                Repeater {
+                    model: root._prearmBlockers
+
+                    Rectangle {
+                        id: blockerRow
+                        required property var modelData
+                        Layout.fillWidth: true
+                        implicitHeight: blockerInner.implicitHeight + VEGATheme.cardPadding * 0.65
+                        color: VEGATheme.bgInset
+                        border.width: 1
+                        border.color: VEGATheme.borderDivider
+                        radius: ScreenTools.defaultBorderRadius
+
+                        RowLayout {
+                            id: blockerInner
+                            anchors.fill: parent
+                            anchors.margins: VEGATheme.cardPadding * 0.45
+                            spacing: VEGATheme.controlGap
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+
+                                QGCLabel {
+                                    Layout.fillWidth: true
+                                    text: qsTr("%1 (bit %2 · %3)")
+                                              .arg(blockerRow.modelData.label)
+                                              .arg(blockerRow.modelData.bit)
+                                              .arg(blockerRow.modelData.key)
+                                    color: VEGATheme.warningText
+                                    font.bold: true
+                                    wrapMode: Text.WordWrap
+                                }
+
+                                QGCLabel {
+                                    Layout.fillWidth: true
+                                    text: blockerRow.modelData.detail
+                                    color: VEGATheme.textSecondary
+                                    font.pointSize: ScreenTools.smallFontPointSize
+                                    wrapMode: Text.WordWrap
+                                }
+                            }
+
+                            QGCButton {
+                                objectName: "vegaSummary_prearmJump_" + blockerRow.modelData.key
+                                text: qsTr("Open Page")
+                                onClicked: root.navigateToSection(blockerRow.modelData.sectionId)
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -399,23 +652,95 @@ VEGAPageShell {
         VEGACard {
             Layout.fillWidth: true
             Layout.columnSpan: root._twoColSummary ? 2 : 1
-            title: qsTr("Firmware Actions")
-            subtitle: qsTr("Mission transfer and configuration use RAM only.")
+            title: qsTr("Quick Actions & Flash Persistence")
+            subtitle: (root._controller && !root._controller.calVolatile)
+                          ? qsTr("Switch flight mode, arm/disarm safely, or commit RAM parameters to U5 A/B NOR flash.")
+                          : qsTr("Flash storage inactive (CAL_VOLATILE = 1) · Configuration and missions use RAM only.")
 
-            Flow {
+            RowLayout {
                 Layout.fillWidth: true
                 spacing: VEGATheme.controlGap
 
                 QGCButton {
-                    text: qsTr("Save Parameters to Flash")
-                    enabled: false
+                    objectName: "vegaSummary_armButton"
+                    text: (root._hasTelemetry && root.telemetry.armed) ? qsTr("Disarm Vehicle") : qsTr("Arm Vehicle")
+                    primary: (root._hasTelemetry && root.telemetry.armed) || root._canNormalArm
+                    enabled: root._hasTelemetry && root.telemetry.linkActive && !root.telemetry.telemetryStale &&
+                             (root.telemetry.armed || root._canNormalArm)
+                    onClicked: {
+                        if (root.activeVehicle) {
+                            const nextArm = !(root._hasTelemetry && root.telemetry.armed)
+                            root.activeVehicle.sendMavCommand(root.activeVehicle.defaultComponentId(), 400, true,
+                                                              nextArm ? 1.0 : 0.0, 0.0)
+                        }
+                    }
+                }
+
+                QGCLabel {
+                    text: qsTr("Flight mode:")
+                    color: VEGATheme.textSecondary
+                }
+
+                QGCComboBox {
+                    id: summaryModeCombo
+                    objectName: "vegaSummary_modeCombo"
+                    Layout.preferredWidth: ScreenTools.defaultFontPixelWidth * 18
+                    enabled: root.activeVehicle !== null && root._hasTelemetry && root.telemetry.linkActive &&
+                             !root.telemetry.telemetryStale && root.activeVehicle.flightModeSetAvailable
+                    model: root.activeVehicle ? root.activeVehicle.flightModes : []
+                    currentIndex: (root.activeVehicle && root.activeVehicle.flightModes)
+                                      ? root.activeVehicle.flightModes.indexOf(root.activeVehicle.flightMode)
+                                      : -1
+                    onActivated: function(index) {
+                        if (root.activeVehicle && index >= 0) {
+                            root.activeVehicle.setFlightMode(root.activeVehicle.flightModes[index])
+                        }
+                    }
+                }
+
+                Item { Layout.fillWidth: true }
+
+                QGCButton {
+                    objectName: "vegaSummary_saveFlashButton"
+                    primary: root._controller !== null && root._controller.canSaveToFlash
+                    text: (root._controller && root._controller.storageOperationInProgress)
+                              ? qsTr("Saving to Flash...")
+                              : qsTr("Save Parameters to Flash")
+                    enabled: root._controller !== null && root._controller.canSaveToFlash
+                    onClicked: {
+                        if (root._controller) {
+                            root._controller.saveParametersToFlash()
+                        }
+                    }
                 }
             }
 
             QGCLabel {
                 Layout.fillWidth: true
-                text: qsTr("Parameter changes are lost when you reset the board.")
-                color: VEGATheme.textSecondary
+                text: {
+                    if (root._controller && !root._controller.calVolatile) {
+                        if (root._controller.hasRebootRequired ||
+                            (root._hasTelemetry && root.telemetry.prearmRebootRequired)) {
+                            return qsTr("Frame or board orientation changed in RAM — Save to Flash and power-cycle/reboot board to apply on startup. Missions still clear on reboot.")
+                        }
+                        if (root._controller.flashDirtyCount > 0) {
+                            return qsTr("%1 confirmed RAM change(s) pending flash commit (current STOR_SEQ = %2).")
+                                       .arg(root._controller.flashDirtyCount)
+                                       .arg(root._controller.storSeq)
+                        }
+                        if (root._controller.storageFallbackActive) {
+                            return qsTr("U5 A/B flash has no valid commit yet (PREARM_MSK 0x0800). Click Save Parameters to Flash to write initial sector.")
+                        }
+                        return qsTr("Flash and RAM are in sync (STOR_SEQ = %1). Missions remain volatile in RAM.")
+                                   .arg(root._controller.storSeq)
+                    }
+                    return qsTr("Arming and ESC outputs are locked off in this bench build. Parameter changes and missions are lost when you reset the board.")
+                }
+                color: (root._controller && (root._controller.hasRebootRequired ||
+                                             root._controller.flashDirtyCount > 0 ||
+                                             (root._hasTelemetry && root.telemetry.prearmRebootRequired)))
+                           ? VEGATheme.warningText
+                           : VEGATheme.textSecondary
                 font.pointSize: ScreenTools.smallFontPointSize
                 wrapMode: Text.WordWrap
             }

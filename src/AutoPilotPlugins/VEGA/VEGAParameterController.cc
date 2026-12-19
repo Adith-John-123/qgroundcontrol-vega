@@ -1,13 +1,18 @@
 #include "VEGAParameterController.h"
 
+#include <algorithm>
+#include <array>
 #include <limits>
 
+#include <QtCore/QDateTime>
 #include <QtCore/QFile>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QSet>
+#include <QtCore/QTextStream>
+#include <QtCore/QUrl>
 
 #include "Fact.h"
 #include "MAVLinkLib.h"
@@ -16,13 +21,29 @@
 #include "VEGAFirmwarePlugin.h"
 #include "Vehicle.h"
 #include "VehicleLinkManager.h"
+#include "VehicleTypes.h"
 
 QGC_LOGGING_CATEGORY(VEGAParameterControllerLog, "AutoPilotPlugins.VEGA.VEGAParameterController")
 
 namespace {
 
 constexpr const char* kVegaRamUpdatedNotice =
-    "Parameter updated in firmware RAM. This change will not survive a reboot.";
+    "Parameter updated in firmware RAM. Save to Flash to persist across reboot.";
+
+QString normalizeLocalPath(const QString& filePathOrUrl)
+{
+    const QString trimmed = filePathOrUrl.trimmed();
+    if (trimmed.isEmpty()) {
+        return {};
+    }
+    if (trimmed.startsWith(QLatin1String("file:"), Qt::CaseInsensitive)) {
+        const QUrl url(trimmed);
+        if (url.isLocalFile()) {
+            return url.toLocalFile();
+        }
+    }
+    return trimmed;
+}
 
 QString extractMavlinkParamId(const char* rawId, int maxLen)
 {
@@ -41,6 +62,29 @@ QString extractStatusText(const mavlink_statustext_t& msg)
 VEGAParameterEntry::VEGAParameterEntry(QObject* parent)
     : QObject(parent)
 {}
+
+QString VEGAParameterEntry::storageStateLabel() const
+{
+    if (_readOnly) {
+        return tr("Read-Only");
+    }
+    if (!_presentOnVehicle) {
+        return tr("Missing");
+    }
+    if (_dirty) {
+        return tr("Local Draft");
+    }
+    if (rebootPending()) {
+        return tr("Reboot Req.");
+    }
+    if (flashDirty()) {
+        return tr("Dirty in RAM");
+    }
+    if (_volatileStorage) {
+        return tr("RAM-Only");
+    }
+    return tr("Clean");
+}
 
 QString VEGAParameterEntry::confirmedDisplayValue() const
 {
@@ -209,7 +253,15 @@ bool VEGAParameterListModel::_matchesFilter(const VEGAParameterEntry* entry) con
 
     const auto writeState = static_cast<VEGAParameterController::WriteState>(entry->writeState());
     if (_stateFilter == QLatin1String("Modified")) {
-        if (!entry->dirty() && !entry->isModifiedFromDefault()) {
+        if (!entry->dirty() && !entry->flashDirty() && !entry->isModifiedFromDefault()) {
+            return false;
+        }
+    } else if (_stateFilter == QLatin1String("Flash Dirty")) {
+        if (!entry->flashDirty() && !entry->dirty()) {
+            return false;
+        }
+    } else if (_stateFilter == QLatin1String("Reboot Required")) {
+        if (!entry->rebootPending()) {
             return false;
         }
     } else if (_stateFilter == QLatin1String("Pending / Failed")) {
@@ -325,6 +377,20 @@ void VEGAParameterController::setStateFilter(const QString& stateFilter)
     }
 }
 
+bool VEGAParameterController::canSaveToFlash() const
+{
+    if (!_vehicle || !_isLinkConnected() || _vehicle->armed()) {
+        return false;
+    }
+    if (_readState != ReadState::Loaded) {
+        return false;
+    }
+    if (_calVolatile || _writeInProgress || _storageOperationInProgress) {
+        return false;
+    }
+    return (_flashDirtyCount > 0) || _storageFallbackActive;
+}
+
 VEGAParameterEntry* VEGAParameterController::entryForName(const QString& name) const
 {
     return _entriesByName.value(name, nullptr);
@@ -371,6 +437,7 @@ void VEGAParameterController::revertDraft(const QString& name)
     _updateEntryDirtyAndValidation(entry, true);
     entry->_writeState = static_cast<int>(WriteState::Loaded);
     emit entry->entryChanged();
+    _refreshDirtyCount();
 }
 
 bool VEGAParameterController::applyParameter(const QString& name)
@@ -489,6 +556,12 @@ void VEGAParameterController::refreshParameters()
         return;
     }
 
+    if (_refreshCycleActive ||
+        (!paramMgr->parametersReady() && !paramMgr->parameterDownloadSkipped() && (paramMgr->loadProgress() > 0.0f))) {
+        _setBanner(tr("Parameter list download already in progress."), BannerSeverity::Info);
+        return;
+    }
+
     _readState = ReadState::Loading;
     _readProgress = 0.0;
     _missingParameterNames.clear();
@@ -497,10 +570,369 @@ void VEGAParameterController::refreshParameters()
         _refreshPendingNames.insert(entry->_name);
     }
     _refreshCycleActive = true;
-    _readStatusMessage = tr("Requesting all %1 parameters from VEGA ARIES RAM...").arg(_entries.size());
+    _readStatusMessage = tr("Requesting all %1 parameters from VEGA ARIES...").arg(_entries.size());
     emit stateChanged();
 
     paramMgr->refreshAllParameters(static_cast<uint8_t>(_defaultComponentId()));
+}
+
+bool VEGAParameterController::saveParametersToFlash()
+{
+    if (!canSaveToFlash()) {
+        if (_vehicle && _vehicle->armed()) {
+            _setBanner(tr("Disarm before saving parameters to flash."), BannerSeverity::Warning);
+        } else if (_calVolatile) {
+            _setBanner(tr("Flash storage is unavailable (CAL_VOLATILE = 1; U5 absent)."), BannerSeverity::Warning);
+        }
+        return false;
+    }
+
+    _storageOperationInProgress = true;
+    _pendingStorageOp = 1;
+    emit flashStateChanged();
+    _setBanner(tr("Writing parameters to A/B U5 flash (MAV_CMD_PREFLIGHT_STORAGE)..."), BannerSeverity::Info);
+    _vehicle->sendMavCommand(_defaultComponentId(), MAV_CMD_PREFLIGHT_STORAGE, false, 1.0f);
+    return true;
+}
+
+bool VEGAParameterController::resetParametersToDefaults()
+{
+    if (!_vehicle || !_isLinkConnected()) {
+        _setBanner(tr("Cannot reset defaults: vehicle link is disconnected."), BannerSeverity::Error);
+        return false;
+    }
+    if (_vehicle->armed()) {
+        _setBanner(tr("Disarm before resetting parameters to defaults."), BannerSeverity::Warning);
+        return false;
+    }
+    if (_writeInProgress || _storageOperationInProgress) {
+        _setBanner(tr("Wait for active parameter or storage operation to complete."), BannerSeverity::Warning);
+        return false;
+    }
+
+    _storageOperationInProgress = true;
+    _pendingStorageOp = 2;
+    emit flashStateChanged();
+    _setBanner(tr("Resetting RAM parameters to firmware defaults (flash sectors unchanged)..."), BannerSeverity::Info);
+    _vehicle->sendMavCommand(_defaultComponentId(), MAV_CMD_PREFLIGHT_STORAGE, false, 2.0f);
+    return true;
+}
+
+bool VEGAParameterController::reloadParametersFromFlash()
+{
+    if (!_vehicle || !_isLinkConnected()) {
+        _setBanner(tr("Cannot reload parameters: vehicle link is disconnected."), BannerSeverity::Error);
+        return false;
+    }
+    if (_vehicle->armed()) {
+        _setBanner(tr("Disarm before reloading flash parameters."), BannerSeverity::Warning);
+        return false;
+    }
+    if (_writeInProgress || _storageOperationInProgress) {
+        _setBanner(tr("Wait for active parameter or storage operation to complete."), BannerSeverity::Warning);
+        return false;
+    }
+
+    _storageOperationInProgress = true;
+    _pendingStorageOp = 0;
+    emit flashStateChanged();
+    _setBanner(tr("Reloading parameters from active U5 flash sector..."), BannerSeverity::Info);
+    _vehicle->sendMavCommand(_defaultComponentId(), MAV_CMD_PREFLIGHT_STORAGE, false, 0.0f);
+    return true;
+}
+
+bool VEGAParameterController::exportParametersToFile(const QString& filePathOrUrl) const
+{
+    const QString localPath = normalizeLocalPath(filePathOrUrl);
+    if (localPath.isEmpty()) {
+        return false;
+    }
+
+    QFile outFile(localPath);
+    if (!outFile.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+        return false;
+    }
+
+    if (localPath.endsWith(QLatin1String(".json"), Qt::CaseInsensitive)) {
+        QJsonArray paramsArr;
+        for (const VEGAParameterEntry* entry : _entries) {
+            if (!entry || !entry->_presentOnVehicle) {
+                continue;
+            }
+            QJsonObject item;
+            item.insert(QStringLiteral("index"), entry->_index);
+            item.insert(QStringLiteral("name"), entry->_name);
+            item.insert(QStringLiteral("value"), entry->_confirmedValue);
+            item.insert(QStringLiteral("readOnly"), entry->_readOnly);
+            paramsArr.append(item);
+        }
+        QJsonObject rootObj;
+        rootObj.insert(QStringLiteral("format"), QStringLiteral("vega-aries-params-v1"));
+        rootObj.insert(QStringLiteral("exportedAt"), QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+        rootObj.insert(QStringLiteral("storSeq"), _storSeq);
+        rootObj.insert(QStringLiteral("calVolatile"), _calVolatile);
+        rootObj.insert(QStringLiteral("parameters"), paramsArr);
+        const QByteArray jsonBytes = QJsonDocument(rootObj).toJson(QJsonDocument::Indented);
+        return outFile.write(jsonBytes) == jsonBytes.size();
+    }
+
+    const int sysId = _vehicle ? _vehicle->id() : 1;
+    const int compId = _defaultComponentId();
+    QTextStream out(&outFile);
+    out << "# Onboard parameters for Vehicle " << sysId << " (VEGA ARIES, " << _loadedCount << " loaded)\n";
+    out << "# Vehicle-Id\tComponent-Id\tName\tValue\tType\n";
+    for (const VEGAParameterEntry* entry : _entries) {
+        if (!entry || !entry->_presentOnVehicle) {
+            continue;
+        }
+        out << sysId << '\t' << compId << '\t' << entry->_name << '\t' << entry->_confirmedValue << '\t'
+            << static_cast<int>(MAV_PARAM_TYPE_INT32) << '\n';
+    }
+    return true;
+}
+
+int VEGAParameterController::previewImportFromFile(const QString& filePathOrUrl)
+{
+    clearImportPreview();
+
+    const QString localPath = normalizeLocalPath(filePathOrUrl);
+    if (localPath.isEmpty()) {
+        _importSummary = tr("No parameter file selected.");
+        emit importPreviewChanged();
+        return 0;
+    }
+
+    QFile inFile(localPath);
+    if (!inFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        _importSummary = tr("Unable to open %1.").arg(localPath);
+        emit importPreviewChanged();
+        return 0;
+    }
+
+    const QByteArray raw = inFile.readAll();
+    QList<QPair<QString, QString>> parsedPairs;
+
+    if (localPath.endsWith(QLatin1String(".json"), Qt::CaseInsensitive) || raw.trimmed().startsWith('{')) {
+        QJsonParseError jsonErr{};
+        const QJsonDocument doc = QJsonDocument::fromJson(raw, &jsonErr);
+        if (jsonErr.error != QJsonParseError::NoError || !doc.isObject()) {
+            _importSummary = tr("Invalid JSON parameter file: %1").arg(jsonErr.errorString());
+            emit importPreviewChanged();
+            return 0;
+        }
+        const QJsonObject rootObj = doc.object();
+        const QJsonValue paramsVal = rootObj.value(QStringLiteral("parameters"));
+        if (paramsVal.isArray()) {
+            for (const QJsonValue& val : paramsVal.toArray()) {
+                const QJsonObject obj = val.toObject();
+                const QString name = obj.value(QStringLiteral("name")).toString().trimmed();
+                if (!name.isEmpty() && obj.contains(QStringLiteral("value"))) {
+                    parsedPairs.append({name, QString::number(obj.value(QStringLiteral("value")).toInteger())});
+                }
+            }
+        } else {
+            for (auto it = rootObj.constBegin(); it != rootObj.constEnd(); ++it) {
+                if (it.value().isDouble()) {
+                    parsedPairs.append({it.key().trimmed(), QString::number(it.value().toInteger())});
+                }
+            }
+        }
+    } else {
+        const QString content = QString::fromUtf8(raw);
+        const QStringList lines = content.split(QLatin1Char('\n'));
+        for (const QString& rawLine : lines) {
+            const QString line = rawLine.trimmed();
+            if (line.isEmpty() || line.startsWith(QLatin1Char('#'))) {
+                continue;
+            }
+            const QStringList cols = line.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
+            if (cols.size() >= 4) {
+                parsedPairs.append({cols.at(2), cols.at(3)});
+            } else if (cols.size() == 2) {
+                parsedPairs.append({cols.at(0), cols.at(1)});
+            }
+        }
+    }
+
+    QHash<QString, qint32> candidateMap;
+    for (const auto& [name, valStr] : parsedPairs) {
+        if (const VEGAParameterEntry* const entry = _entriesByName.value(name, nullptr)) {
+            if (!entry->_readOnly) {
+                bool ok = false;
+                const qlonglong parsed = valStr.toLongLong(&ok, 10);
+                if (ok && (parsed >= std::numeric_limits<qint32>::min()) &&
+                    (parsed <= std::numeric_limits<qint32>::max())) {
+                    candidateMap.insert(name, static_cast<qint32>(parsed));
+                }
+            }
+        }
+    }
+
+    int changedCount = 0;
+    int validCount = 0;
+    int invalidCount = 0;
+    QVariantList preview;
+
+    for (const auto& [name, rawVal] : parsedPairs) {
+        const VEGAParameterEntry* const entry = _entriesByName.value(name, nullptr);
+        if (!entry || entry->_readOnly || !entry->_presentOnVehicle) {
+            continue;
+        }
+
+        bool ok = false;
+        const qlonglong parsed = rawVal.toLongLong(&ok, 10);
+        qint32 targetVal = ok ? static_cast<qint32>(parsed) : 0;
+        QString validationError;
+        bool isValid = ok && (parsed >= std::numeric_limits<qint32>::min()) &&
+                       (parsed <= std::numeric_limits<qint32>::max()) &&
+                       _validateCandidateMap(entry, targetVal, &candidateMap, validationError);
+        if (!ok) {
+            validationError = tr("Non-integer import value '%1'").arg(rawVal);
+        }
+
+        const bool changed = !isValid || (targetVal != entry->_confirmedValue);
+        if (!changed) {
+            continue;
+        }
+
+        ++changedCount;
+        if (isValid) {
+            ++validCount;
+        } else {
+            ++invalidCount;
+        }
+
+        QVariantMap item;
+        item.insert(QStringLiteral("name"), entry->_name);
+        item.insert(QStringLiteral("currentValue"), entry->_confirmedValue);
+        item.insert(QStringLiteral("targetValue"), targetVal);
+        item.insert(QStringLiteral("currentDisplay"), entry->confirmedDisplayValue());
+        item.insert(QStringLiteral("targetDisplay"), isValid ? entry->formatValueWithUnits(targetVal) : rawVal);
+        item.insert(QStringLiteral("valid"), isValid);
+        item.insert(QStringLiteral("error"), validationError);
+        item.insert(QStringLiteral("selected"), isValid);
+        item.insert(QStringLiteral("rebootRequired"), entry->_rebootRequired);
+        preview.append(item);
+    }
+
+    _importPreviewItems = preview;
+    _importChangedCount = changedCount;
+    _importValidCount = validCount;
+    _importInvalidCount = invalidCount;
+    _importSummary =
+        (changedCount == 0)
+            ? tr("All writable parameters already match the selected file.")
+            : tr("%1 difference(s): %2 valid, %3 rejected.").arg(changedCount).arg(validCount).arg(invalidCount);
+    emit importPreviewChanged();
+    return changedCount;
+}
+
+void VEGAParameterController::setImportItemSelected(int row, bool selected)
+{
+    if ((row < 0) || (row >= _importPreviewItems.size())) {
+        return;
+    }
+    QVariantMap item = _importPreviewItems.at(row).toMap();
+    if (!item.value(QStringLiteral("valid")).toBool()) {
+        return;
+    }
+    item.insert(QStringLiteral("selected"), selected);
+    _importPreviewItems[row] = item;
+    emit importPreviewChanged();
+}
+
+bool VEGAParameterController::applyImportedParameters()
+{
+    if (_importActive || _writeInProgress || _storageOperationInProgress) {
+        _setBanner(tr("Wait for active parameter or storage operation to complete."), BannerSeverity::Warning);
+        return false;
+    }
+    if (!_isLinkConnected() || !_vehicle || _vehicle->armed()) {
+        _setBanner(tr("Vehicle must be connected and disarmed to apply imported parameters."), BannerSeverity::Warning);
+        return false;
+    }
+
+    _importQueue.clear();
+    for (const QVariant& itemVar : _importPreviewItems) {
+        const QVariantMap item = itemVar.toMap();
+        if (item.value(QStringLiteral("valid")).toBool() && item.value(QStringLiteral("selected")).toBool()) {
+            _importQueue.append({item.value(QStringLiteral("name")).toString(),
+                                 static_cast<qint32>(item.value(QStringLiteral("targetValue")).toInt())});
+        }
+    }
+
+    if (_importQueue.isEmpty()) {
+        _setBanner(tr("No valid differences selected to apply."), BannerSeverity::Info);
+        return false;
+    }
+
+    _importActive = true;
+    _batchIsImport = true;
+    _importAppliedCount = 0;
+    _importFailedCount = 0;
+    _advanceImportQueue();
+    return true;
+}
+
+bool VEGAParameterController::applyParameterBatch(const QVariantMap& values)
+{
+    if (_importActive || _writeInProgress || _storageOperationInProgress) {
+        _setBanner(tr("Wait for active parameter or storage operation to complete."), BannerSeverity::Warning);
+        return false;
+    }
+    if (!_isLinkConnected() || !_vehicle || _vehicle->armed()) {
+        _setBanner(tr("Vehicle must be connected and disarmed to apply parameter updates."), BannerSeverity::Warning);
+        return false;
+    }
+
+    QHash<QString, qint32> overrides;
+    for (auto it = values.cbegin(); it != values.cend(); ++it) {
+        overrides.insert(it.key(), static_cast<qint32>(it.value().toInt()));
+    }
+
+    QList<QPair<QString, qint32>> batch;
+    for (const VEGAParameterEntry* entry : _entries) {
+        if (!entry || !overrides.contains(entry->_name)) {
+            continue;
+        }
+        const qint32 targetValue = overrides.value(entry->_name);
+        if (entry->_presentOnVehicle && (entry->_confirmedValue == targetValue)) {
+            continue;
+        }
+        QString validationError;
+        if (!_validateCandidateMap(entry, targetValue, &overrides, validationError)) {
+            _setBanner(validationError, BannerSeverity::Error);
+            return false;
+        }
+        batch.append({entry->_name, targetValue});
+    }
+
+    if (batch.isEmpty()) {
+        _setBanner(tr("Firmware RAM already matches the requested values."), BannerSeverity::Info);
+        emit batchWriteCompleted(0, 0);
+        return true;
+    }
+
+    _importQueue = std::move(batch);
+    _importActive = true;
+    _batchIsImport = false;
+    _importAppliedCount = 0;
+    _importFailedCount = 0;
+    _advanceImportQueue();
+    return true;
+}
+
+void VEGAParameterController::clearImportPreview()
+{
+    if (_importPreviewItems.isEmpty() && (_importChangedCount == 0) && _importSummary.isEmpty()) {
+        return;
+    }
+    _importPreviewItems.clear();
+    _importChangedCount = 0;
+    _importValidCount = 0;
+    _importInvalidCount = 0;
+    _importSummary.clear();
+    emit importPreviewChanged();
 }
 
 void VEGAParameterController::clearFilters()
@@ -569,6 +1001,16 @@ void VEGAParameterController::_onPendingWritesChanged(bool pending)
     if (prev != _writeInProgress) {
         emit stateChanged();
     }
+    if (!pending && _importActive && !_importPendingParamName.isEmpty()) {
+        _importPendingParamName.clear();
+        if (_importPendingSucceeded) {
+            ++_importAppliedCount;
+        } else {
+            ++_importFailedCount;
+        }
+        _importPendingSucceeded = false;
+        _advanceImportQueue();
+    }
 }
 
 void VEGAParameterController::_onInitialParametersRequestFailed()
@@ -622,6 +1064,9 @@ void VEGAParameterController::_onParamSetSuccess(int componentId, const QString&
         return;
     }
 
+    if (_importActive && (_importPendingParamName == paramName)) {
+        _importPendingSucceeded = true;
+    }
     if (!_pendingParamName.isEmpty() && (_pendingParamName == paramName)) {
         _updateEntryFromVehicleValue(paramName, _pendingTargetValue, true);
     }
@@ -631,6 +1076,10 @@ void VEGAParameterController::_onParamSetFailure(int componentId, const QString&
 {
     if (componentId != _defaultComponentId()) {
         return;
+    }
+
+    if (_importActive && (_importPendingParamName == paramName)) {
+        _importPendingSucceeded = false;
     }
 
     VEGAParameterEntry* const entry = _entriesByName.value(paramName, nullptr);
@@ -662,6 +1111,42 @@ void VEGAParameterController::_onParamSetFailure(int componentId, const QString&
     ParameterManager* const paramMgr = _vehicle ? _vehicle->parameterManager() : nullptr;
     _writeInProgress = paramMgr ? paramMgr->pendingWrites() : false;
     emit stateChanged();
+    emit flashStateChanged();
+}
+
+void VEGAParameterController::_advanceImportQueue()
+{
+    if (!_importActive) {
+        return;
+    }
+
+    while (!_importQueue.isEmpty()) {
+        const auto [paramName, targetValue] = _importQueue.takeFirst();
+        _importPendingParamName = paramName;
+        _importPendingSucceeded = false;
+        if (applyParameterValue(paramName, QString::number(targetValue))) {
+            return;
+        }
+        _importPendingParamName.clear();
+        ++_importFailedCount;
+    }
+
+    _importActive = false;
+    const int applied = _importAppliedCount;
+    const int failed = _importFailedCount;
+    const bool wasImport = _batchIsImport;
+    _batchIsImport = true;
+    _setBanner(tr("%1 complete: %2 applied to RAM, %3 failed.")
+                   .arg(wasImport ? tr("Import") : tr("Batch update"))
+                   .arg(applied)
+                   .arg(failed),
+               failed > 0 ? BannerSeverity::Warning : BannerSeverity::Success);
+    if (wasImport) {
+        clearImportPreview();
+        emit importCompleted(applied, failed);
+    } else {
+        emit batchWriteCompleted(applied, failed);
+    }
 }
 
 void VEGAParameterController::_onLinkStateChanged()
@@ -690,8 +1175,68 @@ void VEGAParameterController::_onLinkStateChanged()
         _pendingStatusReason.clear();
         _writeInProgress = false;
     }
+    _importQueue.clear();
+    _importActive = false;
+    _importPendingParamName.clear();
+    _importPendingSucceeded = false;
+    if (_storageOperationInProgress) {
+        _storageOperationInProgress = false;
+        _pendingStorageOp = -1;
+        emit flashStateChanged();
+    }
 
     emit stateChanged();
+}
+
+void VEGAParameterController::_onArmedChanged()
+{
+    emit flashStateChanged();
+}
+
+void VEGAParameterController::_onMavCommandResult(quint32 vehicleId, int targetComponent, int command, int ackResult,
+                                                  int failureCode)
+{
+    Q_UNUSED(targetComponent);
+    if (!_vehicle || (vehicleId != static_cast<quint32>(_vehicle->id())) || (command != MAV_CMD_PREFLIGHT_STORAGE) ||
+        !_storageOperationInProgress) {
+        return;
+    }
+
+    const int op = _pendingStorageOp;
+    _storageOperationInProgress = false;
+    _pendingStorageOp = -1;
+
+    const bool commOk = (static_cast<VehicleTypes::MavCmdResultFailureCode_t>(failureCode) ==
+                         VehicleTypes::MavCmdResultCommandResultOnly) &&
+                        (static_cast<MAV_RESULT>(ackResult) == MAV_RESULT_ACCEPTED);
+
+    if (!commOk) {
+        const QString reason = (static_cast<VehicleTypes::MavCmdResultFailureCode_t>(failureCode) ==
+                                VehicleTypes::MavCmdResultFailureNoResponseToCommand)
+                                   ? tr("Timed out waiting for MAV_CMD_PREFLIGHT_STORAGE acknowledgement.")
+                                   : tr("PREFLIGHT_STORAGE rejected (%1).").arg(QString::number(ackResult));
+        _setBanner(reason, BannerSeverity::Error);
+        emit flashStateChanged();
+        return;
+    }
+
+    if (op == 1) {
+        _commitFlashBaselineToConfirmed();
+        _storageFallbackActive = false;
+        if (ParameterManager* const paramMgr = _vehicle->parameterManager()) {
+            paramMgr->refreshParameter(ParameterManager::defaultComponentId, QStringLiteral("STOR_SEQ"));
+        }
+        _setBanner(tr("Parameters committed to A/B U5 flash. Verifying STOR_SEQ..."), BannerSeverity::Success);
+    } else if (op == 2) {
+        _setBanner(tr("RAM parameters reset to firmware defaults. Flash sectors unchanged."), BannerSeverity::Info);
+        refreshParameters();
+    } else if (op == 0) {
+        _resetFlashBaselineOnNextSync = true;
+        _setBanner(tr("Flash parameters reloaded into RAM."), BannerSeverity::Success);
+        refreshParameters();
+    }
+
+    _refreshFlashAndRebootState();
 }
 
 void VEGAParameterController::_onMavlinkMessageReceived(const mavlink_message_t& message)
@@ -735,6 +1280,9 @@ void VEGAParameterController::_onMavlinkMessageReceived(const mavlink_message_t&
 
         if (_pendingParamName == paramName) {
             if (incomingInt == _pendingTargetValue) {
+                if (_importActive && (_importPendingParamName == paramName)) {
+                    _importPendingSucceeded = true;
+                }
                 _updateEntryFromVehicleValue(paramName, incomingInt, true);
             } else {
                 _pendingFailureClassified = true;
@@ -802,6 +1350,20 @@ void VEGAParameterController::_onMavlinkMessageReceived(const mavlink_message_t&
             }
             _setBanner(text, BannerSeverity::Error);
         }
+        return;
+    }
+
+    if (message.msgid == MAVLINK_MSG_ID_NAMED_VALUE_INT) {
+        mavlink_named_value_int_t nvi{};
+        mavlink_msg_named_value_int_decode(&message, &nvi);
+        const QString name = extractMavlinkParamId(nvi.name, sizeof(nvi.name));
+        if (name == QLatin1String("PREARM_MSK")) {
+            const bool nextFallback = (static_cast<quint32>(nvi.value) & 0x0800U) != 0U;
+            if (_storageFallbackActive != nextFallback) {
+                _storageFallbackActive = nextFallback;
+                emit flashStateChanged();
+            }
+        }
     }
 }
 
@@ -845,6 +1407,7 @@ void VEGAParameterController::_loadMetadataCatalog()
         const bool equalRangeConstant =
             (entry->_minValue == entry->_maxValue) && (name != QLatin1String("FRAME_CLASS"));
         entry->_readOnly = obj.value(QStringLiteral("readOnly")).toBool(false) || equalRangeConstant;
+        entry->_rebootRequired = obj.value(QStringLiteral("rebootRequired")).toBool(false);
         entry->_volatileStorage = obj.value(QStringLiteral("volatile")).toBool(true);
         entry->_confirmedValue = entry->_defaultValue;
 
@@ -905,6 +1468,8 @@ void VEGAParameterController::_connectVehicleSignals()
     }
 
     connect(_vehicle, &Vehicle::mavlinkMessageReceived, this, &VEGAParameterController::_onMavlinkMessageReceived);
+    connect(_vehicle, &Vehicle::mavCommandResult, this, &VEGAParameterController::_onMavCommandResult);
+    connect(_vehicle, &Vehicle::armedChanged, this, &VEGAParameterController::_onArmedChanged);
 }
 
 void VEGAParameterController::_syncAllFromParameterManager()
@@ -921,14 +1486,31 @@ void VEGAParameterController::_syncAllFromParameterManager()
             if (fact) {
                 connect(fact, &Fact::vehicleUpdated, this, &VEGAParameterController::_onFactVehicleUpdated,
                         Qt::UniqueConnection);
-                if (!entry->_presentOnVehicle) {
-                    _updateEntryFromVehicleValue(entry->_name, fact->rawValue().toInt());
+                const qint32 factVal = fact->rawValue().toInt();
+                if (!entry->_presentOnVehicle || (entry->_confirmedValue != factVal)) {
+                    _updateEntryFromVehicleValue(entry->_name, factVal);
+                }
+            }
+        }
+    }
+
+    if (paramMgr->parametersReady() && !_initialBaselineCaptured) {
+        _initialBaselineCaptured = true;
+        _commitFlashBaselineToConfirmed();
+        for (VEGAParameterEntry* const entry : _entries) {
+            if (entry && entry->_presentOnVehicle) {
+                const bool wasRebootPending = entry->rebootPending();
+                entry->_bootedValue = entry->_confirmedValue;
+                entry->_bootBaselineInit = true;
+                if (wasRebootPending) {
+                    emit entry->entryChanged();
                 }
             }
         }
     }
 
     _refreshReadSummary();
+    _refreshFlashAndRebootState();
 }
 
 void VEGAParameterController::_updateEntryFromVehicleValue(const QString& name, qint32 confirmedValue,
@@ -945,12 +1527,22 @@ void VEGAParameterController::_updateEntryFromVehicleValue(const QString& name, 
     const bool isFailureState = (prevWriteState == static_cast<int>(WriteState::WriteRejected)) ||
                                 (prevWriteState == static_cast<int>(WriteState::WriteTimedOut)) ||
                                 (prevWriteState == static_cast<int>(WriteState::ConnectionLost));
+    const bool firstPresence = !entry->_presentOnVehicle;
     entry->_presentOnVehicle = true;
     entry->_confirmedValue = confirmedValue;
+    if (firstPresence || _resetFlashBaselineOnNextSync) {
+        entry->_flashValue = confirmedValue;
+        entry->_flashBaselineInit = true;
+    }
+    if (!entry->_bootBaselineInit) {
+        entry->_bootedValue = confirmedValue;
+        entry->_bootBaselineInit = true;
+    }
     if (_refreshCycleActive) {
         _refreshPendingNames.remove(name);
         if (_refreshPendingNames.isEmpty()) {
             _refreshCycleActive = false;
+            _resetFlashBaselineOnNextSync = false;
         }
     }
 
@@ -968,6 +1560,8 @@ void VEGAParameterController::_updateEntryFromVehicleValue(const QString& name, 
         ParameterManager* const paramMgr = _vehicle ? _vehicle->parameterManager() : nullptr;
         _writeInProgress = paramMgr ? paramMgr->pendingWrites() : false;
         emit entry->entryChanged();
+        _refreshDirtyCount();
+        _refreshFlashAndRebootState();
         _refreshReadSummary();
         return;
     }
@@ -1005,6 +1599,8 @@ void VEGAParameterController::_updateEntryFromVehicleValue(const QString& name, 
     }
 
     emit entry->entryChanged();
+    _refreshDirtyCount();
+    _refreshFlashAndRebootState();
     _refreshReadSummary();
 }
 
@@ -1039,7 +1635,10 @@ void VEGAParameterController::_refreshReadSummary()
         } else {
             _readState = ReadState::Loaded;
             _readProgress = 1.0;
-            _readStatusMessage = tr("All %1 RAM-only parameters loaded from VEGA ARIES.").arg(_loadedCount);
+            _readStatusMessage =
+                _calVolatile
+                    ? tr("All %1 parameters loaded (RAM-only / storage fallback).").arg(_loadedCount)
+                    : tr("All %1 parameters loaded (A/B U5 flash active, seq %2).").arg(_loadedCount).arg(_storSeq);
         }
     } else if (_readState != ReadState::FailedTimeout) {
         if (paramMgr->loadProgress() > 0.0f || _loadedCount > 0) {
@@ -1092,6 +1691,21 @@ bool VEGAParameterController::_validateDraft(const VEGAParameterEntry* entry, co
     }
 
     const qint32 candidate = static_cast<qint32>(parsed);
+    if (!_validateCandidateMap(entry, candidate, nullptr, outError)) {
+        return false;
+    }
+
+    outValue = candidate;
+    return true;
+}
+
+bool VEGAParameterController::_validateCandidateMap(const VEGAParameterEntry* entry, qint32 candidate,
+                                                    const QHash<QString, qint32>* overrides, QString& outError) const
+{
+    if (!entry) {
+        outError = tr("No parameter selected.");
+        return false;
+    }
 
     if (entry->_name == QLatin1String("FRAME_CLASS")) {
         if (candidate != 1) {
@@ -1101,6 +1715,12 @@ bool VEGAParameterController::_validateDraft(const VEGAParameterEntry* entry, co
     } else if (entry->_name == QLatin1String("FRAME_TYPE")) {
         if ((candidate != 0) && (candidate != 1)) {
             outError = tr("FRAME_TYPE must be 0 (Plus) or 1 (X).");
+            return false;
+        }
+    } else if (entry->_name == QLatin1String("BRD_ROT")) {
+        static constexpr std::array<qint32, 12> kAllowedRotations = {0, 2, 4, 6, 8, 10, 12, 14, 16, 20, 24, 25};
+        if (std::find(kAllowedRotations.cbegin(), kAllowedRotations.cend(), candidate) == kAllowedRotations.cend()) {
+            outError = tr("BRD_ROT (%1) must be one of the 12 firmware-supported orthogonal rotations.").arg(candidate);
             return false;
         }
     }
@@ -1114,21 +1734,117 @@ bool VEGAParameterController::_validateDraft(const VEGAParameterEntry* entry, co
         return false;
     }
 
+    auto peerValue = [&](const QString& peerName, qint32& outPeerVal) -> bool {
+        if (overrides && overrides->contains(peerName)) {
+            outPeerVal = overrides->value(peerName);
+            return true;
+        }
+        const VEGAParameterEntry* const peer = _entriesByName.value(peerName, nullptr);
+        if (peer && peer->_presentOnVehicle) {
+            outPeerVal = peer->_confirmedValue;
+            return true;
+        }
+        return false;
+    };
+
     if (entry->_name == QLatin1String("BARO_MIN_PA")) {
-        if (const VEGAParameterEntry* const maxEntry = _entriesByName.value(QStringLiteral("BARO_MAX_PA"), nullptr)) {
-            if (maxEntry->_presentOnVehicle && (candidate >= maxEntry->_confirmedValue)) {
-                outError = tr("BARO_MIN_PA (%1) must be strictly less than active BARO_MAX_PA (%2).")
-                               .arg(candidate)
-                               .arg(maxEntry->_confirmedValue);
-                return false;
-            }
+        qint32 maxVal = 0;
+        if (peerValue(QStringLiteral("BARO_MAX_PA"), maxVal) && (candidate >= maxVal)) {
+            outError =
+                tr("BARO_MIN_PA (%1) must be strictly less than active BARO_MAX_PA (%2).").arg(candidate).arg(maxVal);
+            return false;
         }
     } else if (entry->_name == QLatin1String("BARO_MAX_PA")) {
-        if (const VEGAParameterEntry* const minEntry = _entriesByName.value(QStringLiteral("BARO_MIN_PA"), nullptr)) {
-            if (minEntry->_presentOnVehicle && (minEntry->_confirmedValue >= candidate)) {
-                outError = tr("BARO_MAX_PA (%1) must be strictly greater than active BARO_MIN_PA (%2).")
-                               .arg(candidate)
-                               .arg(minEntry->_confirmedValue);
+        qint32 minVal = 0;
+        if (peerValue(QStringLiteral("BARO_MIN_PA"), minVal) && (minVal >= candidate)) {
+            outError = tr("BARO_MAX_PA (%1) must be strictly greater than active BARO_MIN_PA (%2).")
+                           .arg(candidate)
+                           .arg(minVal);
+            return false;
+        }
+    }
+
+    struct CrossBoundRule
+    {
+        const char* lower;
+        const char* upper;
+        bool strict;
+    };
+
+    static constexpr std::array<CrossBoundRule, 13> kBatteryCrossRules = {{
+        {"BATT_CRIT_LO_MV", "BATT_WARN_LO_MV", true},
+        {"BATT_WARN_LO_MV", "BATT_WARN_HI_MV", true},
+        {"BATT_WARN_HI_MV", "BATT_CRIT_HI_MV", true},
+        {"BATT_CRIT_HI_MV", "BATT_ADC_FS_MV", false},
+        {"ATT_ACC_MIN_MG", "ATT_ACC_MAX_MG", true},
+        {"RC1_MIN", "RC1_TRIM", true},
+        {"RC1_TRIM", "RC1_MAX", true},
+        {"RC2_MIN", "RC2_TRIM", true},
+        {"RC2_TRIM", "RC2_MAX", true},
+        {"RC3_MIN", "RC3_TRIM", true},
+        {"RC3_TRIM", "RC3_MAX", true},
+        {"RC4_MIN", "RC4_TRIM", true},
+        {"RC4_TRIM", "RC4_MAX", true},
+    }};
+    for (const CrossBoundRule& rule : kBatteryCrossRules) {
+        const bool isLower = (entry->_name == QLatin1String(rule.lower));
+        const bool isUpper = (entry->_name == QLatin1String(rule.upper));
+        if (!isLower && !isUpper) {
+            continue;
+        }
+        const QString peerName = QString::fromLatin1(isLower ? rule.upper : rule.lower);
+        qint32 peerVal = 0;
+        if (!peerValue(peerName, peerVal)) {
+            continue;
+        }
+        const qint32 lo = isLower ? candidate : peerVal;
+        const qint32 hi = isLower ? peerVal : candidate;
+        if ((lo > hi) || (rule.strict && (lo == hi))) {
+            outError =
+                tr("Required order: %1 %2 %3 (currently %4 vs %5).")
+                    .arg(QString::fromLatin1(rule.lower), rule.strict ? QStringLiteral("<") : QStringLiteral("<="),
+                         QString::fromLatin1(rule.upper))
+                    .arg(lo)
+                    .arg(hi);
+            return false;
+        }
+    }
+
+    for (int ch = 1; ch <= 4; ++ch) {
+        const QString minName = QStringLiteral("RC%1_MIN").arg(ch);
+        const QString maxName = QStringLiteral("RC%1_MAX").arg(ch);
+        if ((entry->_name == minName) || (entry->_name == maxName)) {
+            qint32 peerVal = 0;
+            const QString peerName = (entry->_name == minName) ? maxName : minName;
+            if (peerValue(peerName, peerVal)) {
+                const qint32 lo = (entry->_name == minName) ? candidate : peerVal;
+                const qint32 hi = (entry->_name == minName) ? peerVal : candidate;
+                if ((hi - lo) < 400) {
+                    outError = tr("RC%1 span (%2 us) must be at least 400 us.").arg(ch).arg(hi - lo);
+                    return false;
+                }
+            }
+        }
+    }
+
+    static constexpr std::array<const char*, 4> kPrimaryRcAxisParams = {{
+        "RC_MAP_ROLL",
+        "RC_MAP_PITCH",
+        "RC_MAP_THROTTLE",
+        "RC_MAP_YAW",
+    }};
+    const bool isPrimaryRcAxis =
+        std::any_of(kPrimaryRcAxisParams.cbegin(), kPrimaryRcAxisParams.cend(),
+                    [&](const char* paramName) { return entry->_name == QLatin1String(paramName); });
+    if (isPrimaryRcAxis && (candidate > 0)) {
+        for (const char* peerParamName : kPrimaryRcAxisParams) {
+            const QString peerName = QString::fromLatin1(peerParamName);
+            if (peerName == entry->_name) {
+                continue;
+            }
+            qint32 peerVal = 0;
+            if (peerValue(peerName, peerVal) && (peerVal == candidate)) {
+                outError = tr("Channel %1 is already assigned to %2.").arg(candidate).arg(peerName);
                 return false;
             }
         }
@@ -1142,7 +1858,6 @@ bool VEGAParameterController::_validateDraft(const VEGAParameterEntry* entry, co
         return false;
     }
 
-    outValue = candidate;
     return true;
 }
 
@@ -1184,6 +1899,7 @@ void VEGAParameterController::_updateEntryDirtyAndValidation(VEGAParameterEntry*
     if (entry->_readOnly) {
         entry->_dirty = false;
         entry->_draftValid = true;
+        _refreshDirtyCount();
         return;
     }
 
@@ -1204,5 +1920,73 @@ void VEGAParameterController::_updateEntryDirtyAndValidation(VEGAParameterEntry*
     if (clearTransientState && (_pendingParamName != entry->_name)) {
         entry->_writeState =
             entry->_dirty ? static_cast<int>(WriteState::ModifiedLocally) : static_cast<int>(WriteState::Loaded);
+    }
+    _refreshDirtyCount();
+}
+
+void VEGAParameterController::_refreshDirtyCount()
+{
+    int nextDirty = 0;
+    for (const VEGAParameterEntry* entry : _entries) {
+        if (entry && entry->_dirty) {
+            ++nextDirty;
+        }
+    }
+    if (_dirtyCount != nextDirty) {
+        _dirtyCount = nextDirty;
+        emit dirtyCountChanged();
+    }
+}
+
+void VEGAParameterController::_commitFlashBaselineToConfirmed()
+{
+    for (VEGAParameterEntry* const entry : _entries) {
+        if (entry && entry->_presentOnVehicle) {
+            const bool wasFlashDirty = entry->flashDirty();
+            entry->_flashValue = entry->_confirmedValue;
+            entry->_flashBaselineInit = true;
+            if (wasFlashDirty) {
+                emit entry->entryChanged();
+            }
+        }
+    }
+}
+
+void VEGAParameterController::_refreshFlashAndRebootState()
+{
+    const VEGAParameterEntry* const calVolEntry = _entriesByName.value(QStringLiteral("CAL_VOLATILE"), nullptr);
+    const bool nextCalVolatile =
+        (calVolEntry && calVolEntry->_presentOnVehicle) ? (calVolEntry->_confirmedValue != 0) : true;
+
+    const VEGAParameterEntry* const storSeqEntry = _entriesByName.value(QStringLiteral("STOR_SEQ"), nullptr);
+    const int nextStorSeq = (storSeqEntry && storSeqEntry->_presentOnVehicle) ? storSeqEntry->_confirmedValue : 0;
+
+    int nextFlashDirty = 0;
+    int nextRebootReq = 0;
+    const bool calChanged = (_calVolatile != nextCalVolatile);
+    for (VEGAParameterEntry* const entry : _entries) {
+        if (!entry) {
+            continue;
+        }
+        if (calChanged && (entry->_volatileStorage != nextCalVolatile)) {
+            entry->_volatileStorage = nextCalVolatile;
+            emit entry->entryChanged();
+        }
+        if (entry->flashDirty()) {
+            ++nextFlashDirty;
+        }
+        if (entry->rebootPending()) {
+            ++nextRebootReq;
+        }
+    }
+
+    const bool changed = calChanged || (_storSeq != nextStorSeq) || (_flashDirtyCount != nextFlashDirty) ||
+                         (_rebootRequiredCount != nextRebootReq);
+    _calVolatile = nextCalVolatile;
+    _storSeq = nextStorSeq;
+    _flashDirtyCount = nextFlashDirty;
+    _rebootRequiredCount = nextRebootReq;
+    if (changed) {
+        emit flashStateChanged();
     }
 }

@@ -41,8 +41,9 @@ void VEGAVehicleConfigUITest::_testVegaConfigAllSections()
             const QPointer<QQuickItem> status =
                 findVisibleItem(_rootItem, QStringLiteral("mainStatusText"), TestTimeout::mediumMs());
             QVERIFY(status);
-            QTRY_VERIFY_WITH_TIMEOUT(status && status->property("text").toString().contains(QStringLiteral("Bench")),
-                                     TestTimeout::mediumMs());
+            QTRY_VERIFY_WITH_TIMEOUT(
+                status && status->property("text").toString().contains(QStringLiteral("Not Ready")),
+                TestTimeout::mediumMs());
 
             navigateToConfigureView();
             if (QTest::currentTestFailed()) {
@@ -96,7 +97,8 @@ void VEGAVehicleConfigUITest::_testVegaConfigAllSections()
 
             // The rail uses QGC's native SubMenuButton, so hover and keyboard activation must work without
             // VEGA-specific event handling.
-            QPointer<QQuickItem> summaryNav = findVisibleItem(_rootItem, QStringLiteral("vegaConfig_nav_summary"), 3000);
+            QPointer<QQuickItem> summaryNav =
+                findVisibleItem(_rootItem, QStringLiteral("vegaConfig_nav_summary"), 3000);
             QVERIFY2(summaryNav, "Missing VEGA summary navigation button for interaction checks");
             QVERIFY2(scrollIntoView(summaryNav, QStringLiteral("vegaConfig_navFlickable")),
                      "Failed to scroll the VEGA summary navigation button into view");
@@ -173,29 +175,29 @@ void VEGAVehicleConfigUITest::_testVegaParameterBrowserAndFiltering()
             QVERIFY(findVisibleItem(_rootItem, QStringLiteral("vegaParams_root"), 3000));
             QVERIFY(findVisibleItem(_rootItem, QStringLiteral("vegaParams_ramWarningBanner"), 3000));
 
-            // Confirm all 114 parameters exposed in filtered list initially
-            QTRY_COMPARE_WITH_TIMEOUT(ctrl->parameterModel()->rowCount(), 114, 3000);
+            // Confirm all 168 parameters exposed in filtered list initially
+            QTRY_COMPARE_WITH_TIMEOUT(ctrl->parameterModel()->rowCount(), 168, 3000);
             QQuickItem* const countLabel = findVisibleItem(_rootItem, QStringLiteral("vegaParams_countLabel"), 3000);
             QVERIFY(countLabel);
-            QVERIFY(countLabel->property("text").toString().contains(QStringLiteral("114 of 114")));
+            QVERIFY(countLabel->property("text").toString().contains(QStringLiteral("168 of 168")));
 
             // Search filtering via search bar
             QVERIFY(clickButton(QStringLiteral("vegaParams_searchField")));
             typeTextIntoWindow(_window, QStringLiteral("BARO_POLL_MS"));
             QTRY_COMPARE_WITH_TIMEOUT(ctrl->parameterModel()->rowCount(), 1, 3000);
 
-            // Clear filters restores all 114
+            // Clear filters restores all 168
             QVERIFY(clickButton(QStringLiteral("vegaParams_clearFiltersButton")));
-            QTRY_COMPARE_WITH_TIMEOUT(ctrl->parameterModel()->rowCount(), 114, 3000);
+            QTRY_COMPARE_WITH_TIMEOUT(ctrl->parameterModel()->rowCount(), 168, 3000);
 
             // Category + Editable filter verification
             ctrl->setCategoryFilter(QStringLiteral("Frame"));
             QTRY_COMPARE_WITH_TIMEOUT(ctrl->parameterModel()->rowCount(), 2, 3000);
             ctrl->setCategoryFilter(QStringLiteral("All"));
             ctrl->setEditableFilter(QStringLiteral("Read-Only"));
-            QTRY_COMPARE_WITH_TIMEOUT(ctrl->parameterModel()->rowCount(), 38, 3000);
+            QTRY_COMPARE_WITH_TIMEOUT(ctrl->parameterModel()->rowCount(), 31, 3000);
             QVERIFY(clickButton(QStringLiteral("vegaParams_clearFiltersButton")));
-            QTRY_COMPARE_WITH_TIMEOUT(ctrl->parameterModel()->rowCount(), 114, 3000);
+            QTRY_COMPARE_WITH_TIMEOUT(ctrl->parameterModel()->rowCount(), 168, 3000);
 
             // Read-only parameter detail pane disables editing & apply
             QVERIFY(clickButtonScrolled(QStringLiteral("vegaParams_row_SYS_CLK_HZ"),
@@ -230,7 +232,7 @@ void VEGAVehicleConfigUITest::_testVegaParameterBrowserAndFiltering()
                                       TestTimeout::mediumMs());
             QVERIFY(
                 verifyText(QStringLiteral("vegaParams_statusBannerText"),
-                           QStringLiteral("Parameter updated in firmware RAM. This change will not survive a reboot."),
+                           QStringLiteral("Parameter updated in firmware RAM. Save to Flash to persist across reboot."),
                            QStringLiteral("Post-write RAM notice")));
             QTRY_VERIFY_WITH_TIMEOUT(!ctrl->writeInProgress(), TestTimeout::mediumMs());
 
@@ -280,13 +282,21 @@ void VEGAVehicleConfigUITest::_testVegaParameterBrowserAndFiltering()
             QCOMPARE(ctrl->entryForName(QStringLiteral("FRAME_TYPE"))->draftText(), QStringLiteral("0"));
             QVERIFY(
                 verifyEnabled(QStringLiteral("vegaParams_applyButton"), true, QStringLiteral("FRAME_TYPE enum draft")));
+            expectAppMessage(QRegularExpression(QStringLiteral("Vehicle reboot required")));
             QVERIFY(clickButtonScrolled(QStringLiteral("vegaParams_applyButton"),
                                         QStringLiteral("vegaParams_detailFlickable")));
             QTRY_COMPARE_WITH_TIMEOUT(ctrl->entryForName(QStringLiteral("FRAME_TYPE"))->confirmedDisplayValue(),
                                       QStringLiteral("Plus (0)"), TestTimeout::mediumMs());
             QTRY_VERIFY_WITH_TIMEOUT(!ctrl->writeInProgress(), TestTimeout::mediumMs());
+            QVERIFY2(acceptDialog(TestTimeout::shortMs()), "Failed to accept Vehicle reboot required dialog");
+            QTRY_VERIFY_WITH_TIMEOUT(!findVisibleItem(_rootItem, QStringLiteral("popupDialog_acceptButton"), 0),
+                                     TestTimeout::shortMs());
+            verifyExpectedLogMessage();
 
             QVERIFY(QMetaObject::invokeMethod(enumCombo, "activated", Q_ARG(int, 1)));
+            QCOMPARE(ctrl->entryForName(QStringLiteral("FRAME_TYPE"))->draftText(), QStringLiteral("1"));
+            QVERIFY(
+                verifyEnabled(QStringLiteral("vegaParams_applyButton"), true, QStringLiteral("FRAME_TYPE X draft")));
             QVERIFY(clickButtonScrolled(QStringLiteral("vegaParams_applyButton"),
                                         QStringLiteral("vegaParams_detailFlickable")));
             QTRY_COMPARE_WITH_TIMEOUT(ctrl->entryForName(QStringLiteral("FRAME_TYPE"))->confirmedDisplayValue(),
@@ -326,8 +336,9 @@ void VEGAVehicleConfigUITest::_testVegaFrameConfigurationUI()
                                             QStringLiteral("vegaFrame_root")));
             QVERIFY(verifyEnabled(QStringLiteral("vegaFrame_disabledMotorTestBtn"), false,
                                   QStringLiteral("VEGA motor test button")));
-            QVERIFY(verifyEnabled(QStringLiteral("vegaFrame_disabledFlashSaveBtn"), false,
-                                  QStringLiteral("VEGA flash save button")));
+            QVERIFY(
+                findVisibleItemScrolled(QStringLiteral("vegaFrame_flashSaveBtn"), QStringLiteral("vegaFrame_root")));
+            QVERIFY(findVisibleItemScrolled(QStringLiteral("vegaFrame_brdRotCombo"), QStringLiteral("vegaFrame_root")));
 
             QQuickItem* const frameSvg = findVisibleItem(_rootItem, QStringLiteral("vegaFrame_airframeSvg"), 3000);
             QVERIFY(frameSvg);
@@ -339,12 +350,14 @@ void VEGAVehicleConfigUITest::_testVegaFrameConfigurationUI()
             QCOMPARE(frameSvg->property("source").toString(), QStringLiteral("/qmlimages/Airframe/QuadRotorX.svg"));
 
             // Apply -> wait for confirmed firmware RAM ACK -> icon & confirmed label update to Plus
+            expectAppMessage(QRegularExpression(QStringLiteral("Vehicle reboot required")));
             QVERIFY(clickButtonScrolled(QStringLiteral("vegaFrame_applyButton"), QStringLiteral("vegaFrame_root")));
             QTRY_COMPARE_WITH_TIMEOUT(ctrl->entryForName(QStringLiteral("FRAME_TYPE"))->confirmedValue(), 0,
                                       TestTimeout::mediumMs());
             QTRY_COMPARE_WITH_TIMEOUT(frameSvg->property("source").toString(),
                                       QStringLiteral("/qmlimages/Airframe/QuadRotorPlus.svg"), 3000);
             QTRY_VERIFY_WITH_TIMEOUT(!ctrl->writeInProgress(), TestTimeout::mediumMs());
+            verifyExpectedLogMessage();
 
             // Simulate reboot + refresh restores X (1) in UI
             mockLink->simulateVegaReboot();
@@ -369,6 +382,8 @@ void VEGAVehicleConfigUITest::_testVegaPhase3PagesAndControls()
             QTRY_COMPARE_WITH_TIMEOUT(ctrl->readState(), VEGAParameterController::ReadState::Loaded,
                                       TestTimeout::mediumMs());
 
+            mockLink->setVegaPrearmFailMask(0x0600U);
+            mockLink->setVegaSysErrorCounters(1, 0, 2, 0);
             mockLink->setVegaBatteryVoltageMv(11850);
             mockLink->setVegaPowerRippleMv(85.0f);
             mockLink->setVegaAttitudeDeg(5.0f, -2.5f, 90.0f);
@@ -379,7 +394,8 @@ void VEGAVehicleConfigUITest::_testVegaPhase3PagesAndControls()
             mockLink->emitVegaTelemetryBurst();
 
             QTRY_VERIFY_WITH_TIMEOUT(telemetry->batteryVoltageValid() && telemetry->powerRippleValid() &&
-                                         telemetry->sysHealthValid() && (telemetry->healthLogCount() >= 1),
+                                         telemetry->sysHealthValid() && telemetry->prearmMaskValid() &&
+                                         (telemetry->healthLogCount() >= 1),
                                      TestTimeout::mediumMs());
 
             navigateToConfigureView();
@@ -387,7 +403,7 @@ void VEGAVehicleConfigUITest::_testVegaPhase3PagesAndControls()
                 return;
             }
 
-            // 1. Summary page live telemetry and dynamic update
+            // 1. Summary page live telemetry, Pre-Arm Blockers drawer, and dynamic update
             QVERIFY(clickButtonScrolled(QStringLiteral("vegaConfig_nav_summary"),
                                         QStringLiteral("vegaConfig_navFlickable")));
             QVERIFY(findVisibleItem(_rootItem, QStringLiteral("vegaSummary_root"), 3000));
@@ -396,6 +412,14 @@ void VEGAVehicleConfigUITest::_testVegaPhase3PagesAndControls()
             QVERIFY(summaryBatt);
             QTRY_VERIFY_WITH_TIMEOUT(summaryBatt->property("text").toString().contains(QStringLiteral("11.85 V")),
                                      TestTimeout::mediumMs());
+            QQuickItem* const summaryHealth = findVisibleItemScrolled(QStringLiteral("vegaSummary_systemHealthValue"),
+                                                                      QStringLiteral("vegaSummary_root"));
+            QVERIFY(summaryHealth);
+            QVERIFY(summaryHealth->property("text").toString().contains(QStringLiteral("Pre-Arm Blocked")));
+            QVERIFY(
+                clickButtonScrolled(QStringLiteral("vegaSummary_prearmToggle"), QStringLiteral("vegaSummary_root")));
+            QVERIFY(findVisibleItemScrolled(QStringLiteral("vegaSummary_prearmDrawer"),
+                                            QStringLiteral("vegaSummary_root")));
 
             // 2. Sensors page: disabled runtime calibration, live readings, and RAM param edit + rejection
             QVERIFY(clickButtonScrolled(QStringLiteral("vegaConfig_nav_sensors"),
@@ -410,9 +434,8 @@ void VEGAVehicleConfigUITest::_testVegaPhase3PagesAndControls()
 
             QVERIFY(
                 findVisibleItemScrolled(QStringLiteral("vegaSensors_btnGyroCal"), QStringLiteral("vegaSensors_root")));
-            QVERIFY(verifyEnabled(QStringLiteral("vegaSensors_btnGyroCal"), false, QStringLiteral("Gyro Cal button")));
-            QVERIFY(
-                verifyEnabled(QStringLiteral("vegaSensors_btnAccelCal"), false, QStringLiteral("Accel Cal button")));
+            QVERIFY(verifyEnabled(QStringLiteral("vegaSensors_btnGyroCal"), true, QStringLiteral("Gyro Cal button")));
+            QVERIFY(verifyEnabled(QStringLiteral("vegaSensors_btnAccelCal"), true, QStringLiteral("Accel Cal button")));
             QVERIFY(verifyEnabled(QStringLiteral("vegaSensors_btnCompassCal"), false,
                                   QStringLiteral("Compass Cal button")));
 
@@ -450,6 +473,8 @@ void VEGAVehicleConfigUITest::_testVegaPhase3PagesAndControls()
                      static_cast<int>(VEGACapabilityModel::CapabilityState::Unsupported));
             QCOMPARE(percentBadge->property("capabilityState").toInt(),
                      static_cast<int>(VEGACapabilityModel::CapabilityState::Unsupported));
+            QVERIFY(
+                findVisibleItemScrolled(QStringLiteral("vegaPower_BATT_WARN_LO_MV"), QStringLiteral("vegaPower_root")));
 
             // 4. Radio page: 0 channels, unavailable RSSI, UART2 clarity, disabled RC cal
             QVERIFY(
@@ -537,11 +562,11 @@ void VEGAVehicleConfigUITest::_testVegaPhase4FlightOpsAndPlanViewUI()
                                         QStringLiteral("vegaFlightOps_root")));
             QTRY_COMPARE_WITH_TIMEOUT(telemetry->commandHistoryCount(), 0, TestTimeout::mediumMs());
 
-            // 2. Reported modes stay read-only on the bench.
+            // 2. Manual flight mode switching enabled when telemetry link active
             QVERIFY(clickButtonScrolled(QStringLiteral("vegaConfig_nav_flightModes"),
                                         QStringLiteral("vegaConfig_navFlickable")));
             QVERIFY(findVisibleItem(_rootItem, QStringLiteral("vegaFlightModes_root"), 3000));
-            QVERIFY(verifyEnabled(QStringLiteral("vegaFlightModes_modeSelect"), false,
+            QVERIFY(verifyEnabled(QStringLiteral("vegaFlightModes_modeSelect"), true,
                                   QStringLiteral("VEGA flight mode selector")));
 
             // 3. Mission upload is supported; the toolbar also requires a non-empty plan.
@@ -551,8 +576,8 @@ void VEGAVehicleConfigUITest::_testVegaPhase4FlightOpsAndPlanViewUI()
             QVERIFY(uploadBtn);
             QQuickItem* const statusHint = findVisibleItem(_rootItem, QStringLiteral("planToolbar_statusHint"), 3000);
             QVERIFY(statusHint);
-            QVERIFY(!statusHint->property("text").toString().contains(QStringLiteral("unsupported"),
-                                                                         Qt::CaseInsensitive));
+            QVERIFY(
+                !statusHint->property("text").toString().contains(QStringLiteral("unsupported"), Qt::CaseInsensitive));
         });
 }
 
@@ -614,9 +639,12 @@ void VEGAVehicleConfigUITest::_testVegaPhase5FlightIntelligenceUI()
             QVERIFY(diagList);
             QVERIFY(diagList->childItems().size() > 0);
 
-            // 3. Sensor / GNSS health card states validity without inventing accuracy
+            // 3. Sensor / GNSS health & runtime scheduler/link cards
             QVERIFY(
                 findVisibleItemScrolled(QStringLiteral("vegaIntel_unavailableRow"), QStringLiteral("vegaIntel_root")));
+            QVERIFY(findVisibleItemScrolled(QStringLiteral("vegaIntel_runtimeCard"), QStringLiteral("vegaIntel_root")));
+            QVERIFY(
+                findVisibleItemScrolled(QStringLiteral("vegaIntel_onboardLogBadge"), QStringLiteral("vegaIntel_root")));
 
             // 4. Event timeline renders and can be cleared
             QQuickItem* const eventCount =

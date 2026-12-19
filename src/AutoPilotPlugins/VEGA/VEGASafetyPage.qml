@@ -10,6 +10,8 @@ VEGAPageShell {
     id: root
     objectName: "vegaSafety_root"
 
+    signal navigateToSection(string sectionId)
+
     property var activeVehicle: null
     property var capabilities: null
     property var telemetry: null
@@ -23,18 +25,91 @@ VEGAPageShell {
                                                 ? root.activeVehicle.autopilotPlugin.parameterController
                                                 : null)
     readonly property var _healthPollEntry: root._controller ? root._controller.entryForName("HEALTH_POLL_MS") : null
+    readonly property bool _fenceCapSupported: root._hasCaps && root.capabilities.missionFenceSupported
     readonly property bool _twoColSafety: root.width >= VEGATheme.twoColBreakpoint
+
+    readonly property var _failsafeParams: [
+        "FS_RC_MS",
+        "FS_RC_ACT",
+        "FS_GCS_MS",
+        "FS_GCS_ACT",
+        "BATT_FS_LOW_ACT",
+        "BATT_FS_CRT_ACT"
+    ]
+
+    readonly property var _fenceParams: [
+        "FENCE_ENABLE",
+        "FENCE_ALT_M",
+        "FENCE_RAD_M",
+        "FENCE_ACT"
+    ]
 
     VEGAPageHeader {
         Layout.fillWidth: true
         title: qsTr("Safety")
-        description: qsTr("Failsafe, geofence, return-to-launch and arming policy, plus live system health.")
+        description: qsTr("Live Pre-Arm blockers with fix jump links, failsafe matrix, cylindrical geofence, and system health.")
     }
 
     VEGAPhaseNoticeBanner {
         Layout.fillWidth: true
-        title: qsTr("Bench restrictions")
-        message: qsTr("Arming, return-to-home and motor output are disabled. RC, battery and link loss recovery and geofence enforcement remain unavailable.")
+        title: qsTr("Failsafe & Geofence Evaluation Active (Motors Bench-Locked)")
+        message: qsTr("Firmware evaluates RC loss (FS_RC_MS), GCS heartbeat loss (FS_GCS_MS), battery thresholds (BATT_FS_*), and cylindrical geofence limits (FENCE_*). Arming and ESC PWM outputs remain locked off until Phase 4 (MOTOR_ENABLE = 0).")
+    }
+
+    VEGACard {
+        Layout.fillWidth: true
+        title: qsTr("Pre-Arm Blockers (PREARM_MSK)")
+        subtitle: (root._hasTelemetry && root.telemetry.prearmMaskValid)
+                      ? qsTr("%1 active blocker(s) reported by firmware").arg(root.telemetry.prearmBlockers.length)
+                      : qsTr("Awaiting NAMED_VALUE_INT PREARM_MSK telemetry")
+
+        QGCLabel {
+            Layout.fillWidth: true
+            visible: !root._hasTelemetry || !root.telemetry.prearmMaskValid ||
+                     root.telemetry.prearmBlockers.length === 0
+            text: (root._hasTelemetry && root.telemetry.prearmMaskValid)
+                      ? qsTr("No active PREARM_MSK hardware or configuration blockers.")
+                      : qsTr("No PREARM_MSK telemetry received.")
+            color: VEGATheme.textSecondary
+            wrapMode: Text.WordWrap
+        }
+
+        Repeater {
+            model: (root._hasTelemetry && root.telemetry.prearmMaskValid) ? root.telemetry.prearmBlockers : []
+
+            RowLayout {
+                id: blockerRow
+                required property var modelData
+                Layout.fillWidth: true
+                spacing: VEGATheme.controlGap
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 2
+
+                    QGCLabel {
+                        Layout.fillWidth: true
+                        text: blockerRow.modelData.label
+                        color: VEGATheme.textPrimary
+                        font.bold: true
+                    }
+
+                    QGCLabel {
+                        Layout.fillWidth: true
+                        text: blockerRow.modelData.detail
+                        color: VEGATheme.muted
+                        font.pointSize: ScreenTools.smallFontPointSize
+                        wrapMode: Text.WordWrap
+                    }
+                }
+
+                QGCButton {
+                    text: qsTr("Open %1").arg(blockerRow.modelData.sectionId)
+                    enabled: blockerRow.modelData.sectionId !== ""
+                    onClicked: root.navigateToSection(blockerRow.modelData.sectionId)
+                }
+            }
+        }
     }
 
     GridLayout {
@@ -47,245 +122,57 @@ VEGAPageShell {
             Layout.fillWidth: true
             Layout.fillHeight: root._twoColSafety
             Layout.alignment: Qt.AlignTop
-            title: qsTr("General Failsafe")
-            subtitle: qsTr("No verified in-flight recovery actions")
+            title: qsTr("Failsafe Matrix")
+            subtitle: qsTr("Autonomous RC loss, GCS timeout, and battery failsafe actions")
 
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: VEGATheme.controlGap
+            Repeater {
+                model: root._failsafeParams
 
-                QGCLabel {
-                    Layout.preferredWidth: VEGATheme.formLabelWidth * 0.9
-                    text: qsTr("RC loss")
-                    color: VEGATheme.textSecondary
-                }
-
-                QGCComboBox {
+                VEGAParamRowEditor {
+                    required property string modelData
+                    objectName: "vegaSafety_" + modelData
                     Layout.fillWidth: true
-                    enabled: false
-                    model: [ qsTr("Unsupported") ]
-                    currentIndex: 0
-                }
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: VEGATheme.controlGap
-
-                QGCLabel {
-                    Layout.preferredWidth: VEGATheme.formLabelWidth * 0.9
-                    text: qsTr("Battery low")
-                    color: VEGATheme.textSecondary
-                }
-
-                QGCComboBox {
-                    Layout.fillWidth: true
-                    enabled: false
-                    model: [ qsTr("Unsupported") ]
-                    currentIndex: 0
-                }
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: VEGATheme.controlGap
-
-                QGCLabel {
-                    Layout.preferredWidth: VEGATheme.formLabelWidth * 0.9
-                    text: qsTr("Data link loss")
-                    color: VEGATheme.textSecondary
-                }
-
-                QGCComboBox {
-                    Layout.fillWidth: true
-                    enabled: false
-                    model: [ qsTr("Unsupported") ]
-                    currentIndex: 0
-                }
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: VEGATheme.controlGap
-
-                QGCLabel {
-                    Layout.preferredWidth: VEGATheme.formLabelWidth * 0.9
-                    text: qsTr("GCS loss")
-                    color: VEGATheme.textSecondary
-                }
-
-                QGCComboBox {
-                    Layout.fillWidth: true
-                    enabled: false
-                    model: [ qsTr("Unsupported") ]
-                    currentIndex: 0
+                    parameterController: root._controller
+                    activeVehicle: root.activeVehicle
+                    paramName: modelData
                 }
             }
         }
 
         VEGACard {
+            objectName: "vegaSafety_geofenceCard"
             Layout.fillWidth: true
             Layout.fillHeight: root._twoColSafety
             Layout.alignment: Qt.AlignTop
-            title: qsTr("Geofence")
-            subtitle: qsTr("No navigation boundary path in firmware")
+            title: qsTr("Circular Geofence")
+            subtitle: root._fenceCapSupported
+                          ? qsTr("MAV_PROTOCOL_CAPABILITY_MISSION_FENCE (16384) active")
+                          : qsTr("Awaiting AUTOPILOT_VERSION MISSION_FENCE capability")
 
-            QGCCheckBox {
-                Layout.fillWidth: true
-                text: qsTr("Enable geofence")
-                enabled: false
-            }
+            Repeater {
+                model: root._fenceParams
 
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: VEGATheme.controlGap
-
-                QGCLabel {
-                    Layout.preferredWidth: VEGATheme.formLabelWidth * 0.9
-                    text: qsTr("Fence action")
-                    color: VEGATheme.textSecondary
-                }
-
-                QGCComboBox {
+                VEGAParamRowEditor {
+                    required property string modelData
+                    objectName: "vegaSafety_" + modelData
                     Layout.fillWidth: true
-                    enabled: false
-                    model: [ qsTr("Unsupported") ]
-                    currentIndex: 0
+                    enabled: root._fenceCapSupported
+                    parameterController: root._controller
+                    activeVehicle: root.activeVehicle
+                    paramName: modelData
                 }
             }
 
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: VEGATheme.controlGap
-
-                QGCLabel {
-                    Layout.fillWidth: true
-                    text: qsTr("Maximum altitude")
-                    color: VEGATheme.textSecondary
-                }
-
-                QGCTextField {
-                    Layout.preferredWidth: ScreenTools.defaultFontPixelWidth * 12
-                    text: qsTr("--")
-                    enabled: false
-                }
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: VEGATheme.controlGap
-
-                QGCLabel {
-                    Layout.fillWidth: true
-                    text: qsTr("Maximum radius")
-                    color: VEGATheme.textSecondary
-                }
-
-                QGCTextField {
-                    Layout.preferredWidth: ScreenTools.defaultFontPixelWidth * 12
-                    text: qsTr("--")
-                    enabled: false
-                }
-            }
-        }
-
-        VEGACard {
-            Layout.fillWidth: true
-            Layout.fillHeight: root._twoColSafety
-            Layout.alignment: Qt.AlignTop
-            title: qsTr("Return to Launch")
-            subtitle: qsTr("Return-to-home is disabled during bench tests.")
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: VEGATheme.controlGap
-
-                QGCLabel {
-                    Layout.fillWidth: true
-                    text: qsTr("Return altitude")
-                    color: VEGATheme.textSecondary
-                }
-
-                QGCTextField {
-                    Layout.preferredWidth: ScreenTools.defaultFontPixelWidth * 12
-                    text: qsTr("--")
-                    enabled: false
-                }
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: VEGATheme.controlGap
-
-                QGCLabel {
-                    Layout.fillWidth: true
-                    text: qsTr("Loiter time")
-                    color: VEGATheme.textSecondary
-                }
-
-                QGCTextField {
-                    Layout.preferredWidth: ScreenTools.defaultFontPixelWidth * 12
-                    text: qsTr("--")
-                    enabled: false
-                }
-            }
-
-            QGCCheckBox {
-                Layout.fillWidth: true
-                text: qsTr("Land after return to launch")
-                enabled: false
-            }
-        }
-
-        VEGACard {
-            Layout.fillWidth: true
-            Layout.fillHeight: root._twoColSafety
-            Layout.alignment: Qt.AlignTop
-            title: qsTr("Arming Checks")
-            subtitle: qsTr("Arming is locked during bench testing")
-
-            QGCCheckBox {
-                Layout.fillWidth: true
-                text: qsTr("Safety switch")
-                enabled: false
-            }
-
-            QGCCheckBox {
-                Layout.fillWidth: true
-                text: qsTr("GPS lock")
-                enabled: false
-            }
-
-            QGCCheckBox {
-                Layout.fillWidth: true
-                text: qsTr("EKF / attitude")
-                enabled: false
-            }
-
-            QGCCheckBox {
-                Layout.fillWidth: true
-                text: qsTr("Magnetometer")
-                enabled: false
-            }
-
-            QGCCheckBox {
-                Layout.fillWidth: true
-                text: qsTr("Battery level")
-                enabled: false
-            }
-
-            QGCCheckBox {
-                Layout.fillWidth: true
-                text: qsTr("RC input")
-                enabled: false
-            }
-
-            QGCLabel {
-                Layout.fillWidth: true
-                text: root._hasCaps ? root.capabilities.armingDetail : qsTr("Arming is unavailable.")
-                color: VEGATheme.muted
-                font.pointSize: ScreenTools.smallFontPointSize
-                wrapMode: Text.WordWrap
+            VEGAKeyValueRow {
+                label: qsTr("Geofence capability")
+                detail: root._fenceCapSupported
+                            ? qsTr("Firmware advertises MISSION_FENCE (16384) and evaluates altitude/radius breach.")
+                            : qsTr("Geofence capability not advertised.")
+                showStatus: true
+                statusState: root._fenceCapSupported
+                                ? VEGACapabilityModel.Supported
+                                : VEGACapabilityModel.Unsupported
+                showDivider: false
             }
         }
     }
@@ -297,9 +184,7 @@ VEGAPageShell {
         showStatus: true
         statusObjectName: "vegaSafety_sysHealthBadge"
         statusState: root._hasCaps ? root.capabilities.sysHealthState : VEGACapabilityModel.Unknown
-        statusLabel: (root._hasTelemetry && root.telemetry.sysHealthValid)
-                        ? root.telemetry.sysHealthLabel
-                        : ""
+        statusLabel: (root._hasTelemetry && root.telemetry.sysHealthValid) ? root.telemetry.sysHealthLabel : ""
 
         VEGAKeyValueRow {
             label: qsTr("Overall firmware health")
@@ -394,35 +279,6 @@ VEGAPageShell {
         }
 
         VEGAKeyValueRow {
-            label: qsTr("Board temperature")
-            value: (root._hasTelemetry && root.telemetry.boardTempValid)
-                       ? qsTr("%1 °C").arg(root.telemetry.boardTempC.toFixed(1))
-                       : qsTr("Unavailable")
-            showDivider: true
-        }
-
-        VEGAKeyValueRow {
-            label: qsTr("Task execution times (IMU / baro / MAVLink RX / TX)")
-            value: {
-                if (!root._hasTelemetry) {
-                    return qsTr("Unavailable")
-                }
-                const hasAny = root.telemetry.taskImuValid || root.telemetry.taskBaroValid ||
-                               root.telemetry.taskMavRxValid || root.telemetry.taskMavTxValid
-                if (!hasAny) {
-                    return qsTr("Unavailable")
-                }
-                const fmt = function(valid, val) { return valid ? val.toFixed(0) + "µs" : "--" }
-                return qsTr("%1 / %2 / %3 / %4")
-                           .arg(fmt(root.telemetry.taskImuValid, root.telemetry.taskImuUs))
-                           .arg(fmt(root.telemetry.taskBaroValid, root.telemetry.taskBaroUs))
-                           .arg(fmt(root.telemetry.taskMavRxValid, root.telemetry.taskMavRxUs))
-                           .arg(fmt(root.telemetry.taskMavTxValid, root.telemetry.taskMavTxUs))
-            }
-            showDivider: true
-        }
-
-        VEGAKeyValueRow {
             label: qsTr("MAVLink comm drops / errors")
             value: (root._hasTelemetry && root.telemetry.sysStatusValid)
                        ? qsTr("%1% drop · %2 errors")
@@ -501,12 +357,9 @@ VEGAPageShell {
 
                         QGCLabel {
                             text: logEntry.modelData.severityLabel
-                            color: {
-                                if (logEntry.modelData.isCritical || logEntry.modelData.isWarning) {
-                                    return VEGATheme.accent
-                                }
-                                return VEGATheme.textSecondary
-                            }
+                            color: (logEntry.modelData.isCritical || logEntry.modelData.isWarning)
+                                       ? VEGATheme.accent
+                                       : VEGATheme.textSecondary
                             font.pointSize: ScreenTools.smallFontPointSize
                             font.bold: true
                         }
@@ -534,12 +387,32 @@ VEGAPageShell {
 
     VEGACard {
         Layout.fillWidth: true
-        title: qsTr("Safety Actions")
-        subtitle: qsTr("Arming, failsafe, geofence, and RTL commands remain disabled cleanly")
+        title: qsTr("Arming & Check Override Controls")
+        subtitle: qsTr("Bench firmware keeps MOTOR_ENABLE = 0 [RO] until Phase 4")
 
-        Flow {
+        RowLayout {
             Layout.fillWidth: true
             spacing: VEGATheme.controlGap
+
+            QGCTextField {
+                id: overrideField
+                objectName: "vegaSafety_overrideInput"
+                Layout.preferredWidth: ScreenTools.defaultFontPixelWidth * 20
+                placeholderText: qsTr("Type OVERRIDE to unlock action")
+            }
+
+            QGCButton {
+                objectName: "vegaSafety_btnOverrideAck"
+                text: qsTr("Verify Safety Lock")
+                enabled: overrideField.text.trim() === "OVERRIDE"
+                onClicked: {
+                    if (root.activeVehicle) {
+                        root.activeVehicle.sendMavCommand(root.activeVehicle.defaultComponentId(),
+                                                          400 /* MAV_CMD_COMPONENT_ARM_DISARM */, true, 1.0)
+                    }
+                    overrideField.text = ""
+                }
+            }
 
             QGCButton {
                 objectName: "vegaSafety_btnTestArm"
@@ -548,23 +421,15 @@ VEGAPageShell {
             }
 
             QGCButton {
-                text: qsTr("Configure RC Failsafe")
-                enabled: false
-            }
-
-            QGCButton {
-                text: qsTr("Configure Battery Failsafe")
-                enabled: false
-            }
-
-            QGCButton {
-                text: qsTr("Enable Geofence")
-                enabled: false
-            }
-
-            QGCButton {
-                text: qsTr("Trigger Return to Launch")
-                enabled: false
+                objectName: "vegaSafety_saveFlashBtn"
+                visible: root._controller !== null && root._controller.flashDirtyCount > 0
+                enabled: root._controller !== null && root._controller.canSaveToFlash
+                text: qsTr("Save Safety Changes to Flash")
+                onClicked: {
+                    if (root._controller) {
+                        root._controller.saveParametersToFlash()
+                    }
+                }
             }
         }
     }

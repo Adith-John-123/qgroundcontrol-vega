@@ -144,6 +144,8 @@ private:
     bool _requestingLogEntries = false;
     int _apmOffset = 0;
     int _retries = 0;
+    int _vegaEmptyListRetries = 0;
+    bool _pendingVegaEmptyListRetry = false;
     std::unique_ptr<OnboardLogDownloadData> _downloadData;
     QString _downloadPath;
     Vehicle *_vehicle = nullptr;

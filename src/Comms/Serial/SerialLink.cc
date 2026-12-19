@@ -327,7 +327,12 @@ void SerialWorker::_onPortErrorOccurred(QSerialPort::SerialPortError portError)
 
 void SerialWorker::checkPortAvailability(const QStringList& availablePorts)
 {
-    if (isConnected() && !availablePorts.contains(_settings.portName)) {
+#ifdef Q_OS_WIN
+    constexpr Qt::CaseSensitivity sensitivity = Qt::CaseInsensitive;
+#else
+    constexpr Qt::CaseSensitivity sensitivity = Qt::CaseSensitive;
+#endif
+    if (isConnected() && !availablePorts.contains(_settings.portName, sensitivity)) {
         _port->close();
     }
 }

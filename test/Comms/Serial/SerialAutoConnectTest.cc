@@ -129,6 +129,10 @@ void SerialAutoConnectTest::_savedBaudTakesPrecedenceOverRadioGuess()
     auto saved = std::make_shared<SerialConfiguration>(QStringLiteral("Manual UART"));
     saved->setPortName(board.portName);
     saved->setBaud(115200);
+#ifdef Q_OS_WIN
+    QVERIFY(ports.isSamePort(QStringLiteral("com6"), board.systemLocation));
+    QVERIFY(ports.isSamePort(QStringLiteral("COM6"), QStringLiteral("com6")));
+#endif
 
     discovery.update(inventory, options);
     discovery._waitingPorts._deadlinesUs[board.systemLocation] = 0;

@@ -1047,3 +1047,28 @@ void LinkManagerTest::_testOccupiedSerialAutoConnectRecovers()
 #endif
 }
 #endif
+
+void LinkManagerTest::_testLoadLinkConfigurationTrimsName()
+{
+    QSettings settings;
+    const QString root = LinkConfiguration::settingsRoot();
+    settings.remove(root);
+    settings.setValue(root + QStringLiteral("/count"), 2);
+    settings.setValue(root + QStringLiteral("/Link0/type"), LinkConfiguration::TypeUdp);
+    settings.setValue(root + QStringLiteral("/Link0/name"), QStringLiteral("\tVEGA ARIES  "));
+    settings.setValue(root + QStringLiteral("/Link1/type"), LinkConfiguration::TypeUdp);
+    settings.setValue(root + QStringLiteral("/Link1/name"), QStringLiteral("   \t  "));
+
+    expectLogMessage("Comms.LinkManager", QtWarningMsg, QRegularExpression(QStringLiteral("empty name")));
+    linkManager()->loadLinkConfigurationList();
+    verifyExpectedLogMessage();
+
+    const auto matched = _configsNamed("VEGA ARIES");
+    QCOMPARE(matched.size(), 1);
+    QCOMPARE(matched.first()->name(), QStringLiteral("VEGA ARIES"));
+
+    for (const auto& config : matched) {
+        linkManager()->_removeConfiguration(config.get());
+    }
+    settings.remove(root);
+}

@@ -553,7 +553,7 @@ void LinkManager::loadLinkConfigurationList()
                 continue;
             }
 
-            const QString name = settings.value(root + "/name").toString();
+            const QString name = settings.value(root + "/name").toString().trimmed();
             if (name.isEmpty()) {
                 qCWarning(LinkManagerLog) << "Link Configuration" << root << "has an empty name.";
                 continue;

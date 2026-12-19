@@ -112,6 +112,16 @@ void OnboardLogController::_processDownload()
 
 void OnboardLogController::_findMissingEntries()
 {
+    if (_pendingVegaEmptyListRetry) {
+        _pendingVegaEmptyListRetry = false;
+        if (_vehicle && !_vehicleArmed()) {
+            _requestLogList(0, 0xffff);
+            return;
+        }
+        _receivedAllEntries();
+        return;
+    }
+
     const int num_logs = _logEntriesModel->count();
     int start = -1;
     int end = -1;
@@ -178,6 +188,9 @@ void OnboardLogController::_setActiveVehicle(Vehicle *vehicle)
         }
         _setDownloading(false);
         _setListing(false);
+        _apmOffset = 0;
+        _vegaEmptyListRetries = 0;
+        _pendingVegaEmptyListRetry = false;
 
         _logEntriesModel->clearAndDeleteContents();
         (void) disconnect(_vehicle, &Vehicle::logEntry, this, &OnboardLogController::_logEntry);
@@ -226,8 +239,9 @@ void OnboardLogController::_logEntry(uint32_t time_utc, uint32_t size, uint16_t 
     }
 
     if ((_logEntriesModel->count() == 0) && (num_logs > 0)) {
-        if (_vehicle->firmwareType() == MAV_AUTOPILOT_ARDUPILOTMEGA) {
-            // APM ID starts at 1
+        if ((_vehicle->firmwareType() == MAV_AUTOPILOT_ARDUPILOTMEGA) ||
+            (_vehicle->vegaFirmware() && (id >= 1U) && (last_log_num == num_logs))) {
+            // APM and live VEGA ARIES firmware use 1-based log IDs.
             _apmOffset = 1;
         }
 
@@ -239,18 +253,32 @@ void OnboardLogController::_logEntry(uint32_t time_utc, uint32_t size, uint16_t 
     }
 
     if (num_logs > 0) {
+        _vegaEmptyListRetries = 0;
+        _pendingVegaEmptyListRetry = false;
         if ((size > 0) || (_vehicle->firmwareType() != MAV_AUTOPILOT_ARDUPILOTMEGA)) {
-            id -= _apmOffset;
-            if (id < _logEntriesModel->count()) {
-                QGCOnboardLogEntry *const entry = _logEntriesModel->value<QGCOnboardLogEntry*>(id);
-                entry->setSize(size);
-                entry->setTime(QDateTime::fromSecsSinceEpoch(time_utc));
-                entry->setReceived(true);
-                entry->setStatus(tr("Available"));
+            if (id < static_cast<uint16_t>(_apmOffset)) {
+                qCWarning(OnboardLogControllerLog) << "Received onboard log entry below offset:" << id;
             } else {
-                qCWarning(OnboardLogControllerLog) << "Received onboard log entry for out-of-bound index:" << id;
+                id -= _apmOffset;
+                if (id < _logEntriesModel->count()) {
+                    QGCOnboardLogEntry *const entry = _logEntriesModel->value<QGCOnboardLogEntry*>(id);
+                    entry->setSize(size);
+                    entry->setTime(QDateTime::fromSecsSinceEpoch(time_utc));
+                    entry->setReceived(true);
+                    entry->setStatus(tr("Available"));
+                } else {
+                    qCWarning(OnboardLogControllerLog) << "Received onboard log entry for out-of-bound index:" << id;
+                }
             }
         }
+    } else if (_vehicle && _vehicle->vegaFirmware() && (id == 0U) && (last_log_num == 0U) && !_vehicleArmed() &&
+               (_vegaEmptyListRetries < 2)) {
+        // VEGA can send one transient 0/0/0 LOG_ENTRY right after cold boot before SD listing settles.
+        ++_vegaEmptyListRetries;
+        _pendingVegaEmptyListRetry = true;
+        _retries = 0;
+        _timer->start(250);
+        return;
     } else {
         _receivedAllEntries();
     }
@@ -537,6 +565,9 @@ void OnboardLogController::refresh()
     }
 
     _logEntriesModel->clearAndDeleteContents();
+    _apmOffset = 0;
+    _vegaEmptyListRetries = 0;
+    _pendingVegaEmptyListRetry = false;
     emit selectionChanged();
 
     if (_vehicle && !_ftpDisabled && _vehicle->capabilitiesKnown() && (_vehicle->capabilityBits() & MAV_PROTOCOL_CAPABILITY_FTP)) {
@@ -601,6 +632,8 @@ void OnboardLogController::cancel()
             }
         }
     } else {
+        _vegaEmptyListRetries = 0;
+        _pendingVegaEmptyListRetry = false;
         _requestLogEnd();
         _receivedAllEntries();
 
@@ -1208,6 +1241,8 @@ void OnboardLogController::_ftpFallbackToMessages()
     _setTransport(Transport::Messages);
 
     _logEntriesModel->clearAndDeleteContents();
+    _vegaEmptyListRetries = 0;
+    _pendingVegaEmptyListRetry = false;
     emit selectionChanged();
 
     // Listing state stays active across the transport switch so the UI sees a single refresh

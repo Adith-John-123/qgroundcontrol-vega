@@ -51,7 +51,14 @@ public:
         /// Whether @a name is the port's system location, port name or stable name.
         bool hasName(const QString& name) const
         {
-            return !name.isEmpty() && (name == systemLocation || name == portName || name == stableName);
+#ifdef Q_OS_WIN
+            constexpr Qt::CaseSensitivity sensitivity = Qt::CaseInsensitive;
+#else
+            constexpr Qt::CaseSensitivity sensitivity = Qt::CaseSensitive;
+#endif
+            return !name.isEmpty() && (name.compare(systemLocation, sensitivity) == 0 ||
+                                       name.compare(portName, sensitivity) == 0 ||
+                                       name.compare(stableName, sensitivity) == 0);
         }
     };
 

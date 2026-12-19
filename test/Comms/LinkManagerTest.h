@@ -46,6 +46,7 @@ private slots:
     void _testForwardingLinkUnresolvedHostRetries();
     void _testSupportForwardingFailureAllowsRetry();
     void _testDynamicUdpLinkIgnoresSameNamedUserLink();
+    void _testLoadLinkConfigurationTrimsName();
 
 private:
     SharedLinkConfigurationPtr _addMockConfig(const QString &name, bool dynamic, bool autoConnect);

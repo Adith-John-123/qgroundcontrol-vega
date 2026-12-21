@@ -21,6 +21,8 @@ target_sources(
         PX4ULog/ULogFullHandler.h
         PX4ULog/LogViewerULogParser.cc
         PX4ULog/LogViewerULogParser.h
+        VEGAVLog/LogViewerVEGAVLogParser.cc
+        VEGAVLog/LogViewerVEGAVLogParser.h
 )
 
 # Shares file-local helper names with APMDataFlashLogParser.cc, so it cannot share a unity unit.
@@ -38,6 +40,7 @@ target_include_directories(
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/APMDataFlash
         ${CMAKE_CURRENT_SOURCE_DIR}/PX4ULog
+        ${CMAKE_CURRENT_SOURCE_DIR}/VEGAVLog
 )
 
 # ----------------------------------------------------------------------------

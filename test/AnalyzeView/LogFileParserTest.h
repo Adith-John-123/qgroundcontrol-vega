@@ -35,4 +35,8 @@ private slots:
     void _parseProgressDataFlashTest();
     void _startParsingAsyncProgressTest();
     void _clearDuringAsyncParseTest();
+    void _parseVEGAVLogV1Test();
+    void _parseVEGAVLogV2EventsAndIntegrityTest();
+    void _parseVEGAVLogInvalidAndLargeTest();
+    void _parseVEGAVLogBinAsyncDispatchTest();
 };

@@ -5,6 +5,7 @@
 #include "LogViewerParamMetaData.h"
 #include "QGCLoggingCategory.h"
 #include "LogViewerULogParser.h"
+#include "LogViewerVEGAVLogParser.h"
 
 #include <QtConcurrent/QtConcurrent>
 #include <QtCore/QFileInfo>
@@ -23,7 +24,14 @@ LogParseResult _parseFile(const QString &filePath, const ProgressCallback &progr
 {
     const QString suffix = QFileInfo(filePath).suffix().toLower();
 
+    if (suffix == QStringLiteral("vlog")) {
+        return VEGAVLogParser::parseFile(filePath, progressCallback, cancelToken);
+    }
+
     if (suffix == QStringLiteral("bin") || suffix == QStringLiteral("log")) {
+        if (VEGAVLogParser::isVLogFile(filePath)) {
+            return VEGAVLogParser::parseFile(filePath, progressCallback, cancelToken);
+        }
         return DataFlashParser::parseFile(filePath, progressCallback, cancelToken);
     }
 

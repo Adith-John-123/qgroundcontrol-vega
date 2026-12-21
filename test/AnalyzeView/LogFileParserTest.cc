@@ -1381,4 +1381,167 @@ void LogFileParserTest::_clearDuringAsyncParseTest()
     QVERIFY(parser.availableFields().isEmpty());
 }
 
+namespace {
+
+void vlogTestWr16(uchar *p, uint16_t v)
+{
+    p[0] = static_cast<uchar>(v & 0xFFU);
+    p[1] = static_cast<uchar>((v >> 8) & 0xFFU);
+}
+
+void vlogTestWr32(uchar *p, uint32_t v)
+{
+    p[0] = static_cast<uchar>(v & 0xFFU);
+    p[1] = static_cast<uchar>((v >> 8) & 0xFFU);
+    p[2] = static_cast<uchar>((v >> 16) & 0xFFU);
+    p[3] = static_cast<uchar>((v >> 24) & 0xFFU);
+}
+
+QByteArray buildVLogHeader(uint16_t version, uint16_t recSize, uint32_t magic = 0x474F4C56U)
+{
+    QByteArray hdr(32, '\0');
+    auto *p = reinterpret_cast<uchar *>(hdr.data());
+    vlogTestWr32(p + 0, magic);
+    vlogTestWr16(p + 4, version);
+    vlogTestWr16(p + 6, recSize);
+    vlogTestWr32(p + 8, 0x00020000U);
+    vlogTestWr32(p + 12, 100U);
+    vlogTestWr16(p + 16, 0x4133U);
+    return hdr;
+}
+
+QByteArray buildVLogV1Rec(uint32_t tsMs, int16_t rollCdeg, int32_t altMm, uint16_t battMv,
+                           uint8_t mode, bool armed, uint8_t health, uint8_t fixSats, uint8_t errFlags)
+{
+    QByteArray rec(64, '\0');
+    auto *p = reinterpret_cast<uchar *>(rec.data());
+    vlogTestWr32(p + 0, tsMs);
+    vlogTestWr16(p + 4, static_cast<uint16_t>(rollCdeg));
+    vlogTestWr32(p + 22, static_cast<uint32_t>(altMm));
+    vlogTestWr16(p + 42, battMv);
+    p[60] = mode;
+    p[61] = static_cast<uint8_t>((armed ? 0x80U : 0U) | (health & 0x7FU));
+    p[62] = fixSats;
+    p[63] = errFlags;
+    return rec;
+}
+
+QByteArray buildVLogV2Rec(uint32_t tsMs, uint32_t seq, uint16_t cpuPm, uint16_t loopX10,
+                           uint32_t reasons, uint8_t diagFlags, uint8_t mode, bool armed, uint8_t errFlags)
+{
+    QByteArray rec = buildVLogV1Rec(tsMs, 150, 2500, 11800, mode, armed, 1, 0x03U, errFlags);
+    rec.append(QByteArray(64, '\0'));
+    auto *ext = reinterpret_cast<uchar *>(rec.data()) + 64;
+    vlogTestWr16(ext + 0, cpuPm);
+    vlogTestWr16(ext + 16, loopX10);
+    vlogTestWr32(ext + 32, reasons);
+    ext[37] = diagFlags;
+    vlogTestWr32(ext + 52, seq);
+    return rec;
+}
+
+} // anonymous namespace
+
+void LogFileParserTest::_parseVEGAVLogV1Test()
+{
+    QByteArray bytes = buildVLogHeader(1, 64);
+    bytes.append(buildVLogV1Rec(1000U, 250, 1000, 11800, 0, false, 0, 0x03U, 0x00U));
+    bytes.append(buildVLogV1Rec(1050U, -150, 2000, 11600, 8, true, 1, 0x93U, 0x01U));
+    bytes.append(buildVLogV1Rec(1100U, 0, 2500, 11500, 3, false, 1, 0x00U, 0x03U));
+
+    QTemporaryFile tmp;
+    tmp.setFileTemplate(QDir::tempPath() + QStringLiteral("/vlog_v1_XXXXXX.bin"));
+    QVERIFY(writeTempFile(tmp, bytes));
+
+    LogFileParser parser;
+    QVERIFY(parser.parseFile(tmp.fileName()));
+    QCOMPARE(parser.detectedVehicleType(), QStringLiteral("VEGA ARIES v3.0"));
+    QCOMPARE(parser.sampleCount(), 3);
+    QCOMPARE(parser.modeSegments().count(), 3);
+    QCOMPARE(parser.fieldMinMax(QStringLiteral("ATT.Roll")).value(QStringLiteral("max")).toDouble(), 2.5);
+    QCOMPARE(parser.fieldMinMax(QStringLiteral("GPS.Sats")).value(QStringLiteral("max")).toDouble(), 9.0);
+    QVERIFY(parser.events().count() >= 5);
+}
+
+void LogFileParserTest::_parseVEGAVLogV2EventsAndIntegrityTest()
+{
+    QByteArray bytes = buildVLogHeader(2, 128);
+    bytes.append(buildVLogV2Rec(0xFFFFFFE0U, 0U, 210U, 2000U, (1U << 10), 0x05U, 0, false, 0x04U));
+    bytes.append(buildVLogV2Rec(0x00000012U, 3U, 240U, 1998U, 0U, 0x05U, 3, true, 0x20U));
+    bytes.append(QByteArray(19, '\xAA')); // truncated trailing record
+
+    QTemporaryFile tmp;
+    tmp.setFileTemplate(QDir::tempPath() + QStringLiteral("/vlog_v2_XXXXXX.bin"));
+    QVERIFY(writeTempFile(tmp, bytes));
+
+    LogFileParser parser;
+    QVERIFY(parser.parseFile(tmp.fileName()));
+    QCOMPARE(parser.sampleCount(), 2);
+    QCOMPARE(parser.dropouts().count(), 1);
+    QVERIFY(parser.maxTimestamp() > parser.minTimestamp());
+    QVERIFY(parser.availableFields().contains(QStringLiteral("DIAG.LoopHz")));
+    QVERIFY(parser.availableFields().contains(QStringLiteral("DIAG.CpuPct")));
+
+    bool sawTrunc = false;
+    bool sawMissing = false;
+    bool sawRollover = false;
+    for (const QVariant &v : parser.messages()) {
+        const QString txt = v.toMap().value(QStringLiteral("text")).toString();
+        if (txt.contains(QStringLiteral("truncated"))) { sawTrunc = true; }
+        if (txt.contains(QStringLiteral("missing 2 record"))) { sawMissing = true; }
+        if (txt.contains(QStringLiteral("rollover"))) { sawRollover = true; }
+    }
+    QVERIFY(sawTrunc);
+    QVERIFY(sawMissing);
+    QVERIFY(sawRollover);
+}
+
+void LogFileParserTest::_parseVEGAVLogInvalidAndLargeTest()
+{
+    // Corrupt version/record size pair rejected cleanly.
+    QTemporaryFile badTmp;
+    badTmp.setFileTemplate(QDir::tempPath() + QStringLiteral("/vlog_bad_XXXXXX.bin"));
+    QVERIFY(writeTempFile(badTmp, buildVLogHeader(2, 64)));
+    LogFileParser parser;
+    QVERIFY(!parser.parseFile(badTmp.fileName()));
+    QVERIFY(!parser.parseError().isEmpty());
+
+    // Large 10,000-record VLOG v2 log parses cleanly.
+    QByteArray large = buildVLogHeader(2, 128);
+    large.reserve(32 + 10000 * 128);
+    for (uint32_t i = 0; i < 10000U; ++i) {
+        large.append(buildVLogV2Rec(i * 50U, i, 200U, 2000U, 0U, 0x05U, 0, false, 0U));
+    }
+    QTemporaryFile largeTmp;
+    largeTmp.setFileTemplate(QDir::tempPath() + QStringLiteral("/vlog_big_XXXXXX.bin"));
+    QVERIFY(writeTempFile(largeTmp, large));
+    QVERIFY(parser.parseFile(largeTmp.fileName()));
+    QCOMPARE(parser.sampleCount(), 10000);
+    QVERIFY(parser.dropouts().isEmpty());
+}
+
+void LogFileParserTest::_parseVEGAVLogBinAsyncDispatchTest()
+{
+    // Reproduces Analyze -> Log Viewer -> Open .bin loading path (startParsingAsync on a .bin VLOG file).
+    QByteArray bytes = buildVLogHeader(2, 128);
+    bytes.append(buildVLogV2Rec(319U, 0U, 0U, 2000U, 0x4000U, 0x05U, 0, false, 0x04U));
+    bytes.append(buildVLogV2Rec(369U, 1U, 137U, 2001U, 0x4200U, 0x05U, 0, false, 0x04U));
+
+    QTemporaryFile tmp;
+    tmp.setFileTemplate(QDir::tempPath() + QStringLiteral("/live_vlog_XXXXXX.bin"));
+    QVERIFY(writeTempFile(tmp, bytes));
+
+    LogFileParser parser;
+    QSignalSpy finishedSpy(&parser, &LogFileParser::parseFileFinished);
+    parser.startParsingAsync(tmp.fileName());
+    QTRY_COMPARE_WITH_TIMEOUT(finishedSpy.count(), 1, TestTimeout::mediumMs());
+
+    const QList<QVariant> args = finishedSpy.takeFirst();
+    QVERIFY2(args.at(1).toBool(), qPrintable(args.at(2).toString()));
+    QVERIFY(parser.parseComplete());
+    QVERIFY(parser.parseError().isEmpty());
+    QCOMPARE(parser.detectedVehicleType(), QStringLiteral("VEGA ARIES v3.0"));
+    QCOMPARE(parser.sampleCount(), 2);
+}
+
 UT_REGISTER_TEST(LogFileParserTest, TestLabel::Unit, TestLabel::AnalyzeView)

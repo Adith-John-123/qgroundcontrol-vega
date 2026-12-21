@@ -19,5 +19,7 @@ private slots:
     void _testVegaFrameConfigurationUI();
     void _testVegaPhase3PagesAndControls();
     void _testVegaPhase4FlightOpsAndPlanViewUI();
+    void _testVegaFlightOpsCommandGatesUI();
+    void _testVegaSummaryAuditAndLayoutsUI();
     void _testVegaPhase5FlightIntelligenceUI();
 };

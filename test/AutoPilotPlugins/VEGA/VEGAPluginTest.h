@@ -34,4 +34,5 @@ private slots:
     void _testVegaPhase3CalibrationRadioPowerModesSafety();
     void _testVegaPhase4MotorsArmingTuningLogsAndFlasher();
     void _testFlightOpsSentinelAndFreshnessGuards();
+    void _testSummaryTelemetryAndPrearmGuards();
 };

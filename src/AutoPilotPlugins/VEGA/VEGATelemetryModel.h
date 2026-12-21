@@ -48,6 +48,8 @@ class VEGATelemetryModel : public QObject
     Q_PROPERTY(double hostLossPercent READ hostLossPercent NOTIFY telemetryChanged)
     Q_PROPERTY(bool heartbeatFresh READ heartbeatFresh NOTIFY telemetryChanged)
     Q_PROPERTY(int rxErrors READ rxErrors NOTIFY telemetryChanged)
+    Q_PROPERTY(int rxOverflow READ rxOverflow NOTIFY telemetryChanged)
+    Q_PROPERTY(int defaultComponentId READ defaultComponentId CONSTANT)
     Q_PROPERTY(qint64 rcAgeMs READ rcAgeMs NOTIFY telemetryChanged)
     Q_PROPERTY(bool pressureAltitudeValid READ pressureAltitudeValid NOTIFY telemetryChanged)
     Q_PROPERTY(bool armed READ armed NOTIFY telemetryChanged)
@@ -89,6 +91,7 @@ class VEGATelemetryModel : public QObject
     Q_PROPERTY(QVector3D scaledGyroMradS READ scaledGyroMradS NOTIFY telemetryChanged)
 
     // Baro (HIGHRES_IMU 105 + GLOBAL_POSITION_INT 33)
+    Q_PROPERTY(bool baroHealthy READ baroHealthy NOTIFY telemetryChanged)
     Q_PROPERTY(bool baroTelemetryValid READ baroTelemetryValid NOTIFY telemetryChanged)
     Q_PROPERTY(double absPressureHpa READ absPressureHpa NOTIFY telemetryChanged)
     Q_PROPERTY(double pressureAltM READ pressureAltM NOTIFY telemetryChanged)
@@ -242,6 +245,8 @@ public:
                && _lastHeartbeatTimer.elapsed() < _staleTimeoutMs;
     }
     [[nodiscard]] int rxErrors() const { return _rxErrors; }
+    [[nodiscard]] int rxOverflow() const { return _rxOverflow; }
+    [[nodiscard]] int defaultComponentId() const;
     [[nodiscard]] qint64 rcAgeMs() const { return _rcTimer.isValid() ? _rcTimer.elapsed() : -1; }
     [[nodiscard]] bool pressureAltitudeValid() const { return _pressureAltitudeValid; }
     [[nodiscard]] qint64 lastHeartbeatAgeMs() const { return _lastHeartbeatAgeMs; }
@@ -323,6 +328,8 @@ public:
     [[nodiscard]] QVector3D scaledAccelMg() const { return _scaledAccelMg; }
 
     [[nodiscard]] QVector3D scaledGyroMradS() const { return _scaledGyroMradS; }
+
+    [[nodiscard]] bool baroHealthy() const { return _sysStatusValid && _baroHealthy; }
 
     [[nodiscard]] bool baroTelemetryValid() const { return _baroTelemetryValid; }
 
@@ -597,6 +604,7 @@ private:
     QHash<uint32_t, QElapsedTimer> _streamTimers;
     QHash<QString, QElapsedTimer> _metricTimers;
     int _rxErrors = -1;
+    int _rxOverflow = -1;
     bool _pressureAltitudeValid = false;
     bool _imuHealthy = false;
     bool _baroHealthy = false;

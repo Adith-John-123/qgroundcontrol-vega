@@ -37,14 +37,124 @@ VEGAPageShell {
                                           root._motorEnableEntry.confirmedValue !== 0
     readonly property bool _prearmClear: root._hasTelemetry && root._linkLive && root.telemetry.prearmMaskValid &&
                                          root.telemetry.prearmMask === 0
+    readonly property bool _homeValid: Boolean(root.activeVehicle && root.activeVehicle.homePosition &&
+                                               root.activeVehicle.homePosition.isValid)
+    readonly property bool _gnss3dValid: Boolean(root._linkLive && root.telemetry.gnssFixValid &&
+                                                 root.telemetry.gnssFixType >= 3 &&
+                                                 isFinite(root.telemetry.gnssLat) && isFinite(root.telemetry.gnssLon))
+    readonly property bool _baroReady: Boolean(root._linkLive && root.telemetry.baroHealthy &&
+                                               root.telemetry.baroTelemetryValid && root.telemetry.relativeAltValid)
     readonly property bool _canNormalArm: root._hbLive && root.telemetry && !root.telemetry.armed &&
                                           root._prearmClear && root._flightUnlocked && root._motorEnabled
-    readonly property bool _canForceArm: root._hbLive && root.telemetry && !root.telemetry.armed &&
-                                         root._motorEnabled
-    readonly property bool _canAbort: root._hbLive && root._hasCaps && root.capabilities.flightTerminationSupported
-    readonly property bool _canLoiter: root._hbLive && root.telemetry.baroTelemetryValid &&
-                                       root.telemetry.relativeAltValid &&
-                                       root.telemetry.gnssFixValid && root.telemetry.gnssFixType >= 3
+    readonly property bool _canForceArm: false
+    readonly property bool _canDisarm: root._linkLive && root.telemetry.armed
+    readonly property bool _canTakeoff: root._hbLive && root.telemetry.armed && root.telemetry.attitudeValid &&
+                                        root._baroReady
+    readonly property bool _canLoiter: false
+    readonly property bool _canLand: root._hbLive && root.telemetry.armed && root.telemetry.attitudeValid &&
+                                     root._baroReady
+    readonly property bool _canRtl: root._hbLive && root.telemetry.armed && root.telemetry.attitudeValid &&
+                                    root._baroReady && root._gnss3dValid && root._homeValid
+    readonly property bool _canAbort: root._hasTelemetry && root.telemetry.linkActive && root._hasCaps &&
+                                      root.capabilities.flightTerminationSupported
+    readonly property bool _canSetHome: root._hbLive && !root.telemetry.armed && root.telemetry.gnssFixValid &&
+                                        isFinite(root.telemetry.gnssLat) && isFinite(root.telemetry.gnssLon)
+
+    function _collectBaseFlightMissing(requireArmed, includeAttitude, includeBaro) {
+        const missing = []
+        if (!root._hasTelemetry || !root.telemetry.linkActive) {
+            missing.push(qsTr("link disconnected"))
+            return missing
+        }
+        if (root.telemetry.telemetryStale) {
+            missing.push(qsTr("telemetry stale"))
+        }
+        if (!root.telemetry.heartbeatFresh) {
+            missing.push(qsTr("HEARTBEAT stale"))
+        }
+        if (requireArmed && !root.telemetry.armed) {
+            missing.push(qsTr("vehicle disarmed"))
+        }
+        if (includeAttitude && !root.telemetry.attitudeValid) {
+            missing.push(qsTr("attitude invalid"))
+        }
+        if (includeBaro) {
+            if (!root.telemetry.baroHealthy) {
+                missing.push(qsTr("barometer unhealthy"))
+            } else if (!root.telemetry.baroTelemetryValid) {
+                missing.push(qsTr("barometer telemetry unavailable"))
+            }
+            if (!root.telemetry.relativeAltValid) {
+                missing.push(qsTr("relative altitude invalid"))
+            }
+        }
+        return missing
+    }
+
+    function _normalArmStatusText() {
+        const missing = root._collectBaseFlightMissing(false, false, false)
+        if (root._hasTelemetry && root.telemetry.armed) {
+            missing.push(qsTr("already armed"))
+        }
+        if (root._hasTelemetry && !root._prearmClear) {
+            missing.push(root.telemetry.prearmMaskValid ? qsTr("PREARM_MSK nonzero") : qsTr("PREARM_MSK unavailable"))
+        }
+        if (!root._flightUnlocked) {
+            missing.push(qsTr("FLIGHT_UNLOCK=0"))
+        }
+        if (!root._motorEnabled) {
+            missing.push(qsTr("MOTOR_ENABLE=0"))
+        }
+        return missing.length === 0 ? qsTr("Ready (firmware-gated)") : qsTr("[Telemetry/Policy] Blocked: %1").arg(missing.join(", "))
+    }
+
+    function _takeoffStatusText() {
+        const missing = root._collectBaseFlightMissing(true, true, true)
+        return missing.length === 0 ? qsTr("Ready (QGC preconditions met; FW still validates)") : qsTr("[Telemetry] Blocked: %1").arg(missing.join(", "))
+    }
+
+    function _landStatusText() {
+        const missing = root._collectBaseFlightMissing(true, true, true)
+        return missing.length === 0 ? qsTr("Ready (QGC preconditions met; FW still validates)") : qsTr("[Telemetry] Blocked: %1").arg(missing.join(", "))
+    }
+
+    function _rtlStatusText() {
+        const missing = root._collectBaseFlightMissing(true, true, true)
+        if (root._hasTelemetry && root.telemetry.linkActive) {
+            if (!root.telemetry.gnssFixValid || root.telemetry.gnssFixType < 3 ||
+                    !isFinite(root.telemetry.gnssLat) || !isFinite(root.telemetry.gnssLon)) {
+                missing.push(qsTr("GNSS 3D fix unavailable"))
+            }
+            if (!root._homeValid) {
+                missing.push(qsTr("home position invalid"))
+            }
+        }
+        return missing.length === 0 ? qsTr("Ready (QGC preconditions met; FW still validates)") : qsTr("[Telemetry] Blocked: %1").arg(missing.join(", "))
+    }
+
+    function _abortStatusText() {
+        if (!root._hasTelemetry || !root.telemetry.linkActive) {
+            return qsTr("[Telemetry] Blocked: link disconnected")
+        }
+        if (!root._hasCaps || !root.capabilities.flightTerminationSupported) {
+            return qsTr("[Firmware] Blocked: FLIGHT_TERMINATION (2048) not advertised")
+        }
+        return root.telemetry.heartbeatFresh
+                   ? qsTr("Available (requires confirmation; cuts motors to idle)")
+                   : qsTr("Available despite stale HEARTBEAT (link active; cuts motors to idle)")
+    }
+
+    function _setHomeStatusText() {
+        const missing = root._collectBaseFlightMissing(false, false, false)
+        if (root._hasTelemetry && root.telemetry.armed) {
+            missing.push(qsTr("must be disarmed"))
+        }
+        if (root._hasTelemetry && (!root.telemetry.gnssFixValid ||
+                                   !isFinite(root.telemetry.gnssLat) || !isFinite(root.telemetry.gnssLon))) {
+            missing.push(qsTr("GNSS fix invalid"))
+        }
+        return missing.length === 0 ? qsTr("Ready (GNSS fix valid while disarmed)") : qsTr("[Telemetry] Blocked: %1").arg(missing.join(", "))
+    }
     readonly property string _unavailableReason: {
         if (!root._hasTelemetry || !root.telemetry.linkActive) {
             return qsTr("Disconnected")
@@ -79,8 +189,8 @@ VEGAPageShell {
                    ? qsTr("Pre-arm checks passing — Flight Ops unlocked")
                    : qsTr("Flight Arming Safety Interlocks Active")
         message: root._canNormalArm
-                     ? qsTr("FLIGHT_UNLOCK=1, MOTOR_ENABLE=1, and PREARM_MSK=0x0000. Standard Arm, Takeoff, Loiter, Land, RTL, and Abort (185) are ready.")
-                     : qsTr("Normal Arm (400) stays disabled until PREARM_MSK == 0x0000, FLIGHT_UNLOCK = 1, and MOTOR_ENABLE = 1. Use Force Arm (21196) only with propellers removed or emergency bench verification.")
+                     ? qsTr("FLIGHT_UNLOCK=1, MOTOR_ENABLE=1, and PREARM_MSK=0x0000. Standard Arm, Takeoff, Land, RTL, and Abort (185) obey QGC preconditions (which do not replace firmware validation). Force Arm (21196) and Loiter position hold are disabled in this UI.")
+                     : qsTr("Normal Arm (400) stays disabled until PREARM_MSK == 0x0000, FLIGHT_UNLOCK = 1, and MOTOR_ENABLE = 1. Force Arm (21196) is disabled because firmware bypasses both FLIGHT_UNLOCK and PREARM_MSK. Loiter position hold is disabled because firmware lacks a position-hold controller.")
     }
 
     // 1. Live Flight Telemetry Dashboard
@@ -318,13 +428,13 @@ VEGAPageShell {
             objectName: "vegaFlightOps_batteryMeasurementsRow"
             label: qsTr("Battery Measurements")
             value: {
-                if (!root._hasTelemetry) {
-                    return qsTr("Unavailable")
+                if (!root._linkLive) {
+                    return root._unavailableReason
                 }
-                const volt = root.telemetry.batteryVoltageValid
+                const volt = (root.telemetry.batteryVoltageValid && isFinite(root.telemetry.batteryVoltageV))
                                  ? qsTr("%1 V").arg(root.telemetry.batteryVoltageV.toFixed(2))
                                  : qsTr("Voltage unavailable")
-                const current = root.telemetry.batteryCurrentValid
+                const current = (root.telemetry.batteryCurrentValid && isFinite(root.telemetry.batteryCurrentA))
                                     ? qsTr("%1 A").arg(root.telemetry.batteryCurrentA.toFixed(2))
                                     : qsTr("Current unsupported")
                 const soc = root.telemetry.batteryRemainingValid
@@ -444,7 +554,7 @@ VEGAPageShell {
         objectName: "vegaFlightOps_commandsCard"
         Layout.fillWidth: true
         title: qsTr("Arming, Flight Commands & Emergency Termination")
-        subtitle: qsTr("Standard Arm requires PREARM_MSK == 0; Abort (185) requires FLIGHT_TERMINATION (2048)")
+        subtitle: qsTr("QGC preconditions mirror control-loop inputs and do not replace firmware validation. Force Arm (21196) and Loiter position hold are disabled.")
 
         Flow {
             Layout.fillWidth: true
@@ -464,15 +574,15 @@ VEGAPageShell {
 
             QGCButton {
                 objectName: "vegaFlightOps_btnForceArm"
-                text: qsTr("Force Arm (21196)")
-                enabled: root._canForceArm
-                onClicked: forceArmDialog.open()
+                text: qsTr("Force Arm Disabled")
+                enabled: false
+                onClicked: {}
             }
 
             QGCButton {
                 objectName: "vegaFlightOps_btnDisarm"
                 text: qsTr("Disarm")
-                enabled: root._linkLive && root.telemetry.armed
+                enabled: root._canDisarm
                 onClicked: {
                     if (root.activeVehicle) {
                         root.activeVehicle.sendMavCommand(root.activeVehicle.defaultComponentId(), 400, true, 0.0, 0.0)
@@ -483,9 +593,9 @@ VEGAPageShell {
             QGCButton {
                 objectName: "vegaFlightOps_btnTakeoff"
                 text: qsTr("Takeoff")
-                enabled: root._linkLive && root.telemetry.armed && root.telemetry.baroTelemetryValid
+                enabled: root._canTakeoff
                 onClicked: {
-                    if (root.activeVehicle) {
+                    if (root.activeVehicle && root._canTakeoff) {
                         root.activeVehicle.guidedModeTakeoff(2.5)
                     }
                 }
@@ -493,21 +603,17 @@ VEGAPageShell {
 
             QGCButton {
                 objectName: "vegaFlightOps_btnHold"
-                text: qsTr("Hold / Loiter")
-                enabled: root._canLoiter
-                onClicked: {
-                    if (root.activeVehicle) {
-                        root.activeVehicle.setFlightMode(qsTr("Loiter"))
-                    }
-                }
+                text: qsTr("Position Hold Not Implemented")
+                enabled: false
+                onClicked: {}
             }
 
             QGCButton {
                 objectName: "vegaFlightOps_btnLand"
                 text: qsTr("Land")
-                enabled: root._linkLive && root.telemetry.armed
+                enabled: root._canLand
                 onClicked: {
-                    if (root.activeVehicle) {
+                    if (root.activeVehicle && root._canLand) {
                         root.activeVehicle.guidedModeLand()
                     }
                 }
@@ -516,9 +622,9 @@ VEGAPageShell {
             QGCButton {
                 objectName: "vegaFlightOps_btnRtl"
                 text: qsTr("Return Home")
-                enabled: root._linkLive && root.telemetry.armed && root.telemetry.gnssFixValid
+                enabled: root._canRtl
                 onClicked: {
-                    if (root.activeVehicle) {
+                    if (root.activeVehicle && root._canRtl) {
                         root.activeVehicle.guidedModeRTL(false)
                     }
                 }
@@ -529,6 +635,82 @@ VEGAPageShell {
                 text: qsTr("Abort / Terminate (185)")
                 enabled: root._canAbort
                 onClicked: abortFlightDialog.open()
+            }
+        }
+
+        ColumnLayout {
+            objectName: "vegaFlightOps_commandStatusList"
+            Layout.fillWidth: true
+            spacing: 0
+
+            VEGAKeyValueRow {
+                objectName: "vegaFlightOps_armReasonRow"
+                label: qsTr("Arm (400, p2=0)")
+                value: root._normalArmStatusText()
+                valueColor: root._canNormalArm ? VEGATheme.statusInfo : VEGATheme.statusWarning
+                showDivider: true
+            }
+
+            VEGAKeyValueRow {
+                objectName: "vegaFlightOps_forceArmReasonRow"
+                label: qsTr("Force Arm (400, p2=21196)")
+                value: qsTr("[Firmware/Policy] Disabled: bypasses both FLIGHT_UNLOCK and PREARM_MSK (only MOTOR_ENABLE != 0 checked)")
+                valueColor: VEGATheme.statusNeutral
+                detail: qsTr("Blocked in normal Flight Ops UI; command 400 with p2=21196 is never sent from this page.")
+                showDivider: true
+            }
+
+            VEGAKeyValueRow {
+                objectName: "vegaFlightOps_takeoffReasonRow"
+                label: qsTr("Takeoff (22)")
+                value: root._takeoffStatusText()
+                valueColor: root._canTakeoff ? VEGATheme.statusInfo : VEGATheme.statusNeutral
+                detail: qsTr("Requires fresh HEARTBEAT, armed state, valid attitude, healthy baro, and valid relative altitude.")
+                showDivider: true
+            }
+
+            VEGAKeyValueRow {
+                objectName: "vegaFlightOps_loiterReasonRow"
+                label: qsTr("Loiter / Position Hold (176)")
+                value: qsTr("[Firmware] Unavailable: Position Hold Not Implemented")
+                valueColor: VEGATheme.statusNeutral
+                detail: qsTr("Firmware accepts VEGA_MODE_LOITER (mode 2) but falls through to RC passthrough; command 176 is never sent here.")
+                showDivider: true
+            }
+
+            VEGAKeyValueRow {
+                objectName: "vegaFlightOps_landReasonRow"
+                label: qsTr("Land (21)")
+                value: root._landStatusText()
+                valueColor: root._canLand ? VEGATheme.statusInfo : VEGATheme.statusNeutral
+                detail: qsTr("QGC preconditions prevent unguarded requests because FW handler checks armed only; does not replace FW validation.")
+                showDivider: true
+            }
+
+            VEGAKeyValueRow {
+                objectName: "vegaFlightOps_rtlReasonRow"
+                label: qsTr("Return Home / RTL (20)")
+                value: root._rtlStatusText()
+                valueColor: root._canRtl ? VEGATheme.statusInfo : VEGATheme.statusNeutral
+                detail: qsTr("Requires fresh HEARTBEAT, armed, valid attitude, healthy baro, valid relative alt, GNSS 3D fix, and valid home.")
+                showDivider: true
+            }
+
+            VEGAKeyValueRow {
+                objectName: "vegaFlightOps_abortReasonRow"
+                label: qsTr("Abort / Terminate (185)")
+                value: root._abortStatusText()
+                valueColor: root._canAbort ? VEGATheme.statusWarning : VEGATheme.statusNeutral
+                detail: qsTr("Disarms immediately and cuts motor outputs to idle; does NOT guarantee a safe landing if airborne.")
+                showDivider: true
+            }
+
+            VEGAKeyValueRow {
+                objectName: "vegaFlightOps_setHomeReasonRow"
+                label: qsTr("Set Home Here (179)")
+                value: root._setHomeStatusText()
+                valueColor: root._canSetHome ? VEGATheme.statusInfo : VEGATheme.statusNeutral
+                showDivider: true
             }
         }
 
@@ -572,9 +754,9 @@ VEGAPageShell {
             QGCButton {
                 objectName: "vegaFlightOps_btnSetHome"
                 text: qsTr("Set Home Here (179)")
-                enabled: root._hbLive && !root.telemetry.armed && root.telemetry.gnssFixValid
+                enabled: root._canSetHome
                 onClicked: {
-                    if (root.activeVehicle) {
+                    if (root.activeVehicle && root._canSetHome) {
                         root.activeVehicle.sendMavCommand(root.activeVehicle.defaultComponentId(), 179, true, 1.0)
                     }
                 }
@@ -593,9 +775,9 @@ VEGAPageShell {
             valueColor: (root._hasTelemetry && root.telemetry.commandHistory.length > 0)
                             ? (root.telemetry.commandHistory[0].isError
                                    ? VEGATheme.statusFault
-                                   : VEGATheme.statusHealthy)
+                                   : VEGATheme.statusInfo)
                             : VEGATheme.statusNeutral
-            detail: qsTr("Matches firmware COMMAND_ACK (#77), timeout, and duplicate-queue detection")
+            detail: qsTr("COMMAND_ACK (#77) ACCEPTED confirms handler receipt only — physical execution is unverified until telemetry confirms.")
             showDivider: false
         }
     }
@@ -707,27 +889,8 @@ VEGAPageShell {
     }
 
     Dialog {
-        id: forceArmDialog
-        title: qsTr("Confirm Force Arm (MAV_CMD_COMPONENT_ARM_DISARM p2=21196)")
-        width: Math.min(root.width * 0.7, ScreenTools.defaultFontPixelWidth * 56)
-        modal: true
-        standardButtons: Dialog.Yes | Dialog.Cancel
-
-        onAccepted: {
-            if (root.activeVehicle) {
-                root.activeVehicle.sendMavCommand(root.activeVehicle.defaultComponentId(), 400, true, 1.0, 21196.0)
-            }
-        }
-
-        contentItem: QGCLabel {
-            text: qsTr("Force Arming sends parameter2 = 21196 and BYPASSES firmware pre-arm safety checks (PREARM_MSK). Motors will spin at MOT_SPIN_ARM immediately. Proceed ONLY if you understand all risks and the area is clear.")
-            color: VEGATheme.warningText
-            wrapMode: Text.WordWrap
-        }
-    }
-
-    Dialog {
         id: abortFlightDialog
+        objectName: "vegaFlightOps_abortDialog"
         title: qsTr("Confirm Flight Termination (MAV_CMD_DO_FLIGHTTERMINATION 185)")
         width: Math.min(root.width * 0.7, ScreenTools.defaultFontPixelWidth * 56)
         modal: true
@@ -740,7 +903,7 @@ VEGAPageShell {
         }
 
         contentItem: QGCLabel {
-            text: qsTr("This sends MAV_CMD_DO_FLIGHTTERMINATION (185), immediately disarming the autopilot, clearing any active motor test, switching to Stabilize, and cutting motor outputs to idle.")
+            text: qsTr("This sends MAV_CMD_DO_FLIGHTTERMINATION (185), immediately disarming the autopilot, clearing any active motor test, switching to Stabilize, and cutting motor outputs to idle. WARNING: Emergency termination cuts propulsion immediately and does NOT guarantee a safe landing if airborne.")
             color: VEGATheme.errorText
             wrapMode: Text.WordWrap
         }
@@ -813,7 +976,7 @@ VEGAPageShell {
                         anchors.top: parent.top
                         anchors.bottom: parent.bottom
                         width: 2
-                        color: cmdCard.modelData.isError ? VEGATheme.statusFault : VEGATheme.statusHealthy
+                        color: cmdCard.modelData.isError ? VEGATheme.statusFault : VEGATheme.statusInfo
                     }
 
                     ColumnLayout {
@@ -833,7 +996,7 @@ VEGAPageShell {
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
                                 text: qsTr("[%1] %2").arg(cmdCard.modelData.resultLabel).arg(cmdCard.modelData.commandName)
-                                color: cmdCard.modelData.isError ? VEGATheme.statusFault : VEGATheme.statusHealthy
+                                color: cmdCard.modelData.isError ? VEGATheme.statusFault : VEGATheme.statusInfo
                                 font.pointSize: ScreenTools.smallFontPointSize
                                 font.bold: true
                                 elide: Text.ElideRight

@@ -347,6 +347,11 @@ VEGATelemetryModel::VEGATelemetryModel(Vehicle* vehicle, QObject* parent)
 
 VEGATelemetryModel::~VEGATelemetryModel() = default;
 
+int VEGATelemetryModel::defaultComponentId() const
+{
+    return _vehicle ? _vehicle->defaultComponentId() : 0;
+}
+
 QVariantList VEGATelemetryModel::decodePrearmMask(quint32 mask)
 {
     QVariantList blockers;
@@ -811,6 +816,7 @@ bool VEGATelemetryModel::_clearCachedStreams()
     _streamTimers.clear();
     _metricTimers.clear();
     changed |= setTelemetryInt(_rxErrors, -1);
+    changed |= setTelemetryInt(_rxOverflow, -1);
     changed |= setTelemetryBool(_pressureAltitudeValid, false);
     changed |= setTelemetryBool(_armed, false);
     changed |= setTelemetryInt(_baseMode, 0);
@@ -840,6 +846,8 @@ bool VEGATelemetryModel::_clearCachedStreams()
     _sysStatusCurrentA = 0.0;
     _sysStatusRemainingKnown = false;
     _sysStatusRemainingPct = -1;
+    _imuHealthy = false;
+    _baroHealthy = false;
 
     changed |= setTelemetryBool(_attitudeValid, false);
     changed |= setTelemetryDouble(_rollDeg, 0.0);
@@ -1177,10 +1185,15 @@ bool VEGATelemetryModel::_handleSysStatus(const mavlink_message_t& message)
     }
 
     constexpr uint32_t baroMask = MAV_SYS_STATUS_SENSOR_ABSOLUTE_PRESSURE;
-    _baroHealthy = (healthy & baroMask) != 0U;
+    const bool nextBaroHealthy = (healthy & baroMask) != 0U;
+    if (_baroHealthy != nextBaroHealthy) {
+        _baroHealthy = nextBaroHealthy;
+        changed = true;
+    }
     if (!_baroHealthy) {
         changed |= setTelemetryBool(_pressureAltitudeValid, false);
         changed |= setTelemetryBool(_baroTelemetryValid, false);
+        changed |= setTelemetryBool(_relativeAltValid, false);
     }
 
     changed |= _syncBatteryFromSources();
@@ -1387,7 +1400,9 @@ bool VEGATelemetryModel::_handleGlobalPositionInt(const mavlink_message_t& messa
     mavlink_msg_global_position_int_decode(&message, &pos);
 
     bool changed = false;
-    const bool relValid = (pos.relative_alt != std::numeric_limits<int32_t>::max()) &&
+    // Firmware send_global_position_int() transmits raw relative_alt_mm sourced from DPS368 baro.
+    const bool relValid = (!_sysStatusValid || _baroHealthy) &&
+                          (pos.relative_alt != std::numeric_limits<int32_t>::max()) &&
                           (pos.relative_alt != std::numeric_limits<int32_t>::min());
     changed |= setTelemetryBool(_relativeAltValid, relValid);
     if (relValid) {
@@ -1488,6 +1503,10 @@ bool VEGATelemetryModel::_applyNamedMetric(const QString& name, double val, qint
     if (name == QLatin1String("RX_ERR") && val >= 0 && val <= INT_MAX && std::trunc(val) == val) {
         _metricTimers[name].start();
         return setTelemetryInt(_rxErrors, static_cast<int>(val));
+    }
+    if (name == QLatin1String("RX_OVF") && val >= 0 && val <= INT_MAX && std::trunc(val) == val) {
+        _metricTimers[name].start();
+        return setTelemetryInt(_rxOverflow, static_cast<int>(val));
     }
     if (name == QLatin1String("SBUS_STATE")) {
         if (isInt) {
@@ -1771,8 +1790,9 @@ bool VEGATelemetryModel::_handleVfrHud(const mavlink_message_t& message)
     mavlink_msg_vfr_hud_decode(&message, &hud);
 
     bool changed = false;
-    if (std::isfinite(hud.airspeed)) {
-        changed |= setTelemetryBool(_airspeedValid, true);
+    const bool finiteAirspeed = std::isfinite(hud.airspeed);
+    changed |= setTelemetryBool(_airspeedValid, finiteAirspeed);
+    if (finiteAirspeed) {
         changed |= setTelemetryDouble(_airspeedMs, static_cast<double>(hud.airspeed));
     }
     return changed;
@@ -1825,6 +1845,8 @@ void VEGATelemetryModel::_onStaleWatchdogTimeout()
     const auto streamExpired = [&](uint32_t id) { return expired(_streamTimers, id, _staleTimeoutMs); };
     if (streamExpired(MAVLINK_MSG_ID_SYS_STATUS)) {
         changed |= setTelemetryBool(_sysStatusValid, false);
+        _imuHealthy = false;
+        _baroHealthy = false;
         changed |= _syncBatteryFromSources();
     }
     if (streamExpired(MAVLINK_MSG_ID_HIGHRES_IMU)) {
@@ -1863,6 +1885,9 @@ void VEGATelemetryModel::_onStaleWatchdogTimeout()
     }
     if (expired(_metricTimers, QStringLiteral("RX_ERR"), 15000)) {
         changed |= setTelemetryInt(_rxErrors, -1);
+    }
+    if (expired(_metricTimers, QStringLiteral("RX_OVF"), 15000)) {
+        changed |= setTelemetryInt(_rxOverflow, -1);
     }
     // The low-priority named diagnostics are transmitted in a longer rotation.
     const auto expireMetric = [&](const QString& name, bool& valid, int timeout = 15000) {

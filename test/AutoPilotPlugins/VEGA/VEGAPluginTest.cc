@@ -2435,4 +2435,147 @@ void VEGAPluginTest::_testFlightOpsSentinelAndFreshnessGuards()
                              1500);
     QVERIFY(!telemetry->telemetryStale());
     QVERIFY(!telemetry->heartbeatFresh());
+
+    // 5. SYS_STATUS clearing baro health invalidates relativeAltValid and blocks stale GLOBAL_POSITION_INT AGL
+    telemetry->setStaleTimeoutMs(3500);
+    mavlink_sys_status_t baroOk{};
+    baroOk.onboard_control_sensors_present = MAV_SYS_STATUS_SENSOR_ABSOLUTE_PRESSURE;
+    baroOk.onboard_control_sensors_enabled = MAV_SYS_STATUS_SENSOR_ABSOLUTE_PRESSURE;
+    baroOk.onboard_control_sensors_health = MAV_SYS_STATUS_SENSOR_ABSOLUTE_PRESSURE;
+    baroOk.voltage_battery = UINT16_MAX;
+    baroOk.current_battery = -1;
+    baroOk.battery_remaining = -1;
+    mavlink_msg_sys_status_encode(sysId, compId, &msg, &baroOk);
+    emit _vehicle->mavlinkMessageReceived(msg);
+    QVERIFY(telemetry->baroHealthy());
+
+    mavlink_global_position_int_t validRel{};
+    validRel.relative_alt = 1230;
+    validRel.alt = std::numeric_limits<int32_t>::max();
+    mavlink_msg_global_position_int_encode(sysId, compId, &msg, &validRel);
+    emit _vehicle->mavlinkMessageReceived(msg);
+    QVERIFY(telemetry->relativeAltValid());
+
+    mavlink_sys_status_t baroFail = baroOk;
+    baroFail.onboard_control_sensors_health = 0U;
+    mavlink_msg_sys_status_encode(sysId, compId, &msg, &baroFail);
+    emit _vehicle->mavlinkMessageReceived(msg);
+    QVERIFY(!telemetry->baroHealthy());
+    QVERIFY(!telemetry->baroTelemetryValid());
+    QVERIFY(!telemetry->pressureAltitudeValid());
+    QVERIFY(!telemetry->relativeAltValid());
+
+    mavlink_msg_global_position_int_encode(sysId, compId, &msg, &validRel);
+    emit _vehicle->mavlinkMessageReceived(msg);
+    QVERIFY(!telemetry->relativeAltValid());
+
+    // 6. VFR_HUD NaN airspeed clears previously valid airspeedValid flag
+    mavlink_vfr_hud_t hud{};
+    hud.airspeed = 12.5f;
+    mavlink_msg_vfr_hud_encode(sysId, compId, &msg, &hud);
+    emit _vehicle->mavlinkMessageReceived(msg);
+    QVERIFY(telemetry->airspeedValid());
+
+    hud.airspeed = std::numeric_limits<float>::quiet_NaN();
+    mavlink_msg_vfr_hud_encode(sysId, compId, &msg, &hud);
+    emit _vehicle->mavlinkMessageReceived(msg);
+    QVERIFY(!telemetry->airspeedValid());
+}
+
+void VEGAPluginTest::_testSummaryTelemetryAndPrearmGuards()
+{
+    _connectMockLink(MAV_AUTOPILOT_GENERIC, MockConfiguration::FailNone, MockConfiguration::OptionVegaAries);
+    QVERIFY(_vehicle);
+    QVERIFY(waitForParametersReady());
+
+    auto* const autoPilot = qobject_cast<VEGAAutoPilotPlugin*>(_vehicle->autopilotPlugin());
+    QVERIFY(autoPilot != nullptr);
+    VEGATelemetryModel* const telemetry = autoPilot->telemetry();
+    QVERIFY(telemetry != nullptr);
+    _mockLink->setVegaTelemetrySuspended(true);
+
+    const uint8_t sysId = static_cast<uint8_t>(_vehicle->id());
+    const uint8_t compId = static_cast<uint8_t>(_vehicle->defaultComponentId());
+    const auto sendNvf = [&](const char* name, float value) {
+        mavlink_message_t msg{};
+        mavlink_named_value_float_t nvf{};
+        std::memcpy(nvf.name, name, std::min(std::strlen(name), sizeof(nvf.name)));
+        nvf.value = value;
+        mavlink_msg_named_value_float_encode(sysId, compId, &msg, &nvf);
+        emit _vehicle->mavlinkMessageReceived(msg);
+    };
+    const auto sendNvi = [&](const char* name, int32_t value) {
+        mavlink_message_t msg{};
+        mavlink_named_value_int_t nvi{};
+        std::memcpy(nvi.name, name, std::min(std::strlen(name), sizeof(nvi.name)));
+        nvi.value = value;
+        mavlink_msg_named_value_int_encode(sysId, compId, &msg, &nvi);
+        emit _vehicle->mavlinkMessageReceived(msg);
+    };
+
+    // 1. RX_OVF and RX_ERR accept non-negative integers and reject invalid values
+    sendNvf("RX_ERR", 3.0f);
+    sendNvf("RX_OVF", 2.0f);
+    QCOMPARE(telemetry->rxErrors(), 3);
+    QCOMPARE(telemetry->rxOverflow(), 2);
+
+    sendNvf("RX_ERR", -1.0f);
+    sendNvf("RX_OVF", 1.5f);
+    sendNvf("RX_OVF", std::numeric_limits<float>::quiet_NaN());
+    QCOMPARE(telemetry->rxErrors(), 3);
+    QCOMPARE(telemetry->rxOverflow(), 2);
+
+    // 2. Unknown pre-arm bit (bit 15) decodes cleanly with Warning severity and guidance
+    sendNvi("PREARM_MSK", static_cast<int32_t>(1U << 15));
+    QVERIFY(telemetry->prearmMaskValid());
+    QCOMPARE(telemetry->prearmBlockers().size(), 1);
+    const QVariantMap bit15 = telemetry->prearmBlockers().first().toMap();
+    QCOMPARE(bit15.value(QStringLiteral("bit")).toInt(), 15);
+    QCOMPARE(bit15.value(QStringLiteral("key")).toString(), QStringLiteral("BIT_15"));
+    QCOMPARE(bit15.value(QStringLiteral("severity")).toString(), QStringLiteral("Warning"));
+    QCOMPARE(bit15.value(QStringLiteral("sectionId")).toString(), QStringLiteral("intelligence"));
+
+    // 3. SD_STATUS valid then invalidated on stale timeout
+    sendNvi("SD_STATUS", 1);
+    QVERIFY(telemetry->sdStatusValid());
+    QCOMPARE(telemetry->sdStatusLabel(), QStringLiteral("Ready"));
+
+    telemetry->setStaleTimeoutMs(180);
+    QTRY_VERIFY_WITH_TIMEOUT(([&]() {
+                                 telemetry->evaluateStaleness();
+                                 return telemetry->telemetryStale();
+                             })(),
+                             1500);
+    QVERIFY(!telemetry->sdStatusValid());
+    QVERIFY(!telemetry->prearmMaskValid());
+    QCOMPARE(telemetry->rxErrors(), -1);
+    QCOMPARE(telemetry->rxOverflow(), -1);
+
+    // 4. Heartbeat loss and recovery while SYS_STATUS keeps link alive
+    mavlink_message_t msg{};
+    mavlink_heartbeat_t hb{};
+    hb.type = MAV_TYPE_QUADROTOR;
+    hb.autopilot = MAV_AUTOPILOT_GENERIC;
+    hb.base_mode = MAV_MODE_FLAG_CUSTOM_MODE_ENABLED;
+    hb.system_status = MAV_STATE_STANDBY;
+    mavlink_msg_heartbeat_encode(sysId, compId, &msg, &hb);
+    emit _vehicle->mavlinkMessageReceived(msg);
+    QVERIFY(telemetry->heartbeatFresh());
+
+    mavlink_sys_status_t sys{};
+    sys.voltage_battery = UINT16_MAX;
+    sys.current_battery = -1;
+    sys.battery_remaining = -1;
+    mavlink_msg_sys_status_encode(sysId, compId, &msg, &sys);
+    QTRY_VERIFY_WITH_TIMEOUT(([&]() {
+                                 emit _vehicle->mavlinkMessageReceived(msg);
+                                 telemetry->evaluateStaleness();
+                                 return !telemetry->heartbeatFresh();
+                             })(),
+                             1500);
+    QVERIFY(!telemetry->telemetryStale());
+
+    mavlink_msg_heartbeat_encode(sysId, compId, &msg, &hb);
+    emit _vehicle->mavlinkMessageReceived(msg);
+    QVERIFY(telemetry->heartbeatFresh());
 }

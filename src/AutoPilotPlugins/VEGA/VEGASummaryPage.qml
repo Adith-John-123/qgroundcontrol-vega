@@ -19,33 +19,135 @@ VEGAPageShell {
 
     readonly property bool _hasCaps: root.capabilities !== null
     readonly property bool _hasTelemetry: root.telemetry !== null
+    readonly property bool _linkLive: root._hasTelemetry && root.telemetry.linkActive && !root.telemetry.telemetryStale
+    readonly property bool _hbLive: root._linkLive && root.telemetry.heartbeatFresh
     readonly property var _controller: root.parameterController
                                          ? root.parameterController
                                          : (root.activeVehicle && root.activeVehicle.autopilotPlugin
                                                 ? root.activeVehicle.autopilotPlugin.parameterController
                                                 : null)
+    readonly property bool _paramsLoaded: root._controller !== null &&
+                                          root._controller.readState === VEGAParameterController.ReadState.Loaded
     readonly property bool _prearmBlocked: (root._hasCaps && root.capabilities.prearmCheckBlocked) ||
-                                           (root._hasTelemetry && root.telemetry.prearmMaskValid &&
+                                           (root._hbLive && root.telemetry.prearmMaskValid &&
                                             root.telemetry.prearmMask !== 0)
     readonly property var _unlockEntry: root._controller ? root._controller.entryForName("FLIGHT_UNLOCK") : null
     readonly property var _motorEnableEntry: root._controller ? root._controller.entryForName("MOTOR_ENABLE") : null
-    readonly property bool _canNormalArm: root._hasTelemetry && root.telemetry.linkActive && !root.telemetry.telemetryStale &&
-                                          !root.telemetry.armed && root.telemetry.prearmMaskValid &&
-                                          root.telemetry.prearmMask === 0 &&
-                                          root._unlockEntry !== null && root._unlockEntry.confirmedValue !== 0 &&
-                                          root._motorEnableEntry !== null && root._motorEnableEntry.confirmedValue !== 0
-    readonly property var _prearmBlockers: (root._hasTelemetry && root.telemetry.prearmMaskValid)
+    readonly property bool _flightUnlocked: root._unlockEntry !== null && root._unlockEntry.presentOnVehicle &&
+                                            root._unlockEntry.confirmedValue !== 0
+    readonly property bool _motorEnabled: root._motorEnableEntry !== null && root._motorEnableEntry.presentOnVehicle &&
+                                          root._motorEnableEntry.confirmedValue !== 0
+    readonly property bool _canNormalArm: root._hbLive && root.telemetry && !root.telemetry.armed &&
+                                          root.telemetry.prearmMaskValid && root.telemetry.prearmMask === 0 &&
+                                          root._flightUnlocked && root._motorEnabled
+    readonly property var _prearmBlockers: (root._hbLive && root.telemetry.prearmMaskValid)
                                                ? root.telemetry.prearmBlockers
                                                : []
-    readonly property string _prearmMaskHex: (root._hasTelemetry && root.telemetry.prearmMaskValid)
+    readonly property string _prearmMaskHex: (root._hbLive && root.telemetry.prearmMaskValid)
                                                  ? "0x" + root.telemetry.prearmMask.toString(16).toUpperCase().padStart(4, "0")
                                                  : ""
+    readonly property string _readinessState: {
+        if (!root._hasTelemetry || !root.telemetry.linkActive) {
+            return "Disconnected"
+        }
+        if (root.telemetry.telemetryStale || !root.telemetry.heartbeatFresh) {
+            return "Telemetry unavailable"
+        }
+        if (!root.telemetry.sysStatusValid || !root.telemetry.prearmMaskValid || !root._paramsLoaded) {
+            return "Initializing"
+        }
+        if ((root.telemetry.sysHealthValid && root.telemetry.sysHealthCode >= 1) || root._prearmBlocked) {
+            return "Not ready"
+        }
+        if (!root.telemetry.sysHealthValid) {
+            return "Initializing"
+        }
+        if (root._controller && (root._controller.calVolatile || root._controller.storageFallbackActive ||
+                                 root._controller.hasRebootRequired || root.telemetry.prearmRebootRequired)) {
+            return "Not ready"
+        }
+        if (!root._motorEnabled || !root._flightUnlocked) {
+            return "Ready for bench checks"
+        }
+        return "Ready according to available pre-arm checks"
+    }
+    readonly property string _readinessDetail: {
+        if (!root._hasTelemetry || !root.telemetry.linkActive) {
+            return qsTr("No active MAVLink connection to the flight controller.")
+        }
+        if (root.telemetry.telemetryStale) {
+            return qsTr("All telemetry timed out — reconnect or verify USB/serial stream.")
+        }
+        if (!root.telemetry.heartbeatFresh) {
+            return qsTr("HEARTBEAT #0 is stale (other messages do not keep heartbeat alive).")
+        }
+        if (root._readinessState === "Initializing") {
+            const missing = []
+            if (!root.telemetry.sysStatusValid) {
+                missing.push(qsTr("SYS_STATUS"))
+            }
+            if (!root.telemetry.prearmMaskValid) {
+                missing.push(qsTr("PREARM_MSK (#252)"))
+            }
+            if (!root.telemetry.sysHealthValid) {
+                missing.push(qsTr("SYS_HLTH"))
+            }
+            if (!root._paramsLoaded) {
+                missing.push(qsTr("parameters"))
+            }
+            return qsTr("Awaiting live data: %1.").arg(missing.join(", "))
+        }
+        if (root.telemetry.sysHealthValid && root.telemetry.sysHealthCode >= 2) {
+            return qsTr("Firmware SYS_HLTH reports Critical — resolve faults before arming.")
+        }
+        if (root._prearmBlocked) {
+            return root.telemetry.prearmMaskValid
+                       ? qsTr("PREARM_MSK %1 has %2 active blocker(s).").arg(root._prearmMaskHex).arg(root._prearmBlockers.length)
+                       : qsTr("SYS_STATUS reports pre-arm checks failing.")
+        }
+        if (root.telemetry.sysHealthValid && root.telemetry.sysHealthCode === 1) {
+            return qsTr("Firmware SYS_HLTH reports Warning — inspect diagnostics.")
+        }
+        if (root._controller && root._controller.calVolatile) {
+            return qsTr("CAL_VOLATILE=1 — parameter changes reset on reboot.")
+        }
+        if (root._controller && root._controller.storageFallbackActive) {
+            return qsTr("U5 NOR flash fallback active — save valid parameters to flash.")
+        }
+        if ((root._controller && root._controller.hasRebootRequired) || root.telemetry.prearmRebootRequired) {
+            return qsTr("Frame or orientation changed in RAM — save to flash and reboot.")
+        }
+        if (root._readinessState === "Ready for bench checks") {
+            return qsTr("Safety interlock active (FLIGHT_UNLOCK=0 or MOTOR_ENABLE=0).")
+        }
+        return qsTr("Not verified flight-ready: physical hardware, RC, prop clearance, and firmware mode execution require separate verification.")
+    }
+    readonly property color _readinessColor: {
+        switch (root._readinessState) {
+        case "Ready according to available pre-arm checks":
+            return VEGATheme.statusHealthy
+        case "Ready for bench checks":
+        case "Initializing":
+            return VEGATheme.statusInfo
+        case "Not ready":
+            return (root._hasTelemetry && root.telemetry.sysHealthValid && root.telemetry.sysHealthCode >= 2)
+                       ? VEGATheme.statusFault
+                       : VEGATheme.statusWarning
+        case "Telemetry unavailable":
+            return VEGATheme.statusWarning
+        default:
+            return VEGATheme.statusNeutral
+        }
+    }
     readonly property string _systemHealthSummaryValue: {
         if (!root._hasTelemetry || !root.telemetry.linkActive) {
             return qsTr("Disconnected")
         }
         if (root.telemetry.telemetryStale) {
             return qsTr("Telemetry Stale")
+        }
+        if (!root.telemetry.heartbeatFresh) {
+            return qsTr("Unavailable (HEARTBEAT stale)")
         }
         if (root.telemetry.sysHealthValid && root.telemetry.sysHealthCode >= 2) {
             return qsTr("Critical · %1").arg(root.telemetry.sysHealthLabel)
@@ -57,21 +159,32 @@ VEGAPageShell {
             return qsTr("Standby · Pre-Arm Blocked")
         }
         if (root.telemetry.sysHealthValid) {
-            return root.telemetry.sysHealthLabel
+            return root.telemetry.prearmMaskValid
+                       ? root.telemetry.sysHealthLabel
+                       : qsTr("%1 · Awaiting PREARM_MSK").arg(root.telemetry.sysHealthLabel)
         }
-        return root._hasCaps ? root.capabilities.sysHealthLabel : qsTr("Awaiting HEARTBEAT")
+        return root.telemetry.systemStatusLabel !== "" && root.telemetry.systemStatusLabel !== "Unknown"
+                   ? qsTr("%1 · Awaiting SYS_HLTH").arg(root.telemetry.systemStatusLabel)
+                   : qsTr("Awaiting SYS_HLTH")
     }
     readonly property color _systemHealthSummaryColor: {
         if (!root._hasTelemetry || !root.telemetry.linkActive) {
-            return VEGATheme.muted
+            return VEGATheme.statusNeutral
         }
-        if (root.telemetry.telemetryStale || (root.telemetry.sysHealthValid && root.telemetry.sysHealthCode >= 2)) {
+        if (root.telemetry.telemetryStale || !root.telemetry.heartbeatFresh) {
+            return VEGATheme.statusWarning
+        }
+        if (root.telemetry.sysHealthValid && root.telemetry.sysHealthCode >= 2) {
             return VEGATheme.statusFault
         }
         if (root._prearmBlocked || (root.telemetry.sysHealthValid && root.telemetry.sysHealthCode === 1)) {
             return VEGATheme.statusWarning
         }
-        return VEGATheme.statusHealthy
+        if (root.telemetry.sysHealthValid && root.telemetry.sysHealthCode === 0 &&
+                root.telemetry.prearmMaskValid && root.telemetry.prearmMask === 0) {
+            return VEGATheme.statusHealthy
+        }
+        return VEGATheme.statusInfo
     }
     readonly property bool _twoColSummary: root.width >= VEGATheme.twoColBreakpoint
     readonly property bool _twoColHardware: root.width >= VEGATheme.subgridBreakpoint
@@ -180,6 +293,23 @@ VEGAPageShell {
                      : qsTr("U5 flash storage unavailable or fallback active. Parameter changes and missions reset on reboot until flash is committed.")
     }
 
+    VEGACard {
+        objectName: "vegaSummary_readinessCard"
+        Layout.fillWidth: true
+        title: qsTr("Overall Readiness")
+        subtitle: qsTr("Derived strictly from live HEARTBEAT, SYS_STATUS, SYS_HLTH, PREARM_MSK, and parameter state")
+
+        VEGAKeyValueRow {
+            label: qsTr("Readiness state")
+            valueObjectName: "vegaSummary_readinessValue"
+            value: root._readinessState
+            valueColor: root._readinessColor
+            detail: root._readinessDetail
+            labelColumnWidth: root._summaryLabelWidth
+            showDivider: false
+        }
+    }
+
     GridLayout {
         Layout.fillWidth: true
         columns: root._twoColSummary ? 2 : 1
@@ -191,12 +321,15 @@ VEGAPageShell {
             Layout.fillWidth: true
             Layout.fillHeight: root._twoColSummary
             Layout.alignment: Qt.AlignTop
-            title: qsTr("Vehicle")
-            subtitle: qsTr("Confirmed firmware identity and volatile parameter state")
+            title: qsTr("Vehicle & Connection Identity")
+            subtitle: qsTr("AUTOPILOT_VERSION identity, MAVLink IDs, and independent HEARTBEAT freshness")
 
             VEGAKeyValueRow {
                 label: qsTr("Platform")
-                value: qsTr("VEGA ARIES")
+                valueObjectName: "vegaSummary_platformValue"
+                value: !root.activeVehicle
+                           ? qsTr("Disconnected")
+                           : (root.activeVehicle.vegaFirmware ? qsTr("VEGA ARIES") : qsTr("Unconfirmed"))
                 labelColumnWidth: root._summaryLabelWidth
                 showDivider: true
             }
@@ -226,6 +359,28 @@ VEGAPageShell {
             }
 
             VEGAKeyValueRow {
+                label: qsTr("Board identity")
+                valueObjectName: "vegaSummary_boardIdValue"
+                value: qsTr("Not provided by firmware")
+                detail: qsTr("AUTOPILOT_VERSION sends uid=0, vendor_id=0, product_id=0")
+                valueColor: VEGATheme.statusNeutral
+                labelColumnWidth: root._summaryLabelWidth
+                showDivider: true
+            }
+
+            VEGAKeyValueRow {
+                label: qsTr("MAVLink System / Comp ID")
+                valueObjectName: "vegaSummary_mavIdsValue"
+                value: root.activeVehicle
+                           ? qsTr("Sys %1 · Comp %2")
+                                 .arg(root.activeVehicle.id)
+                                 .arg(root._hasTelemetry ? root.telemetry.defaultComponentId : qsTr("--"))
+                           : qsTr("Disconnected")
+                labelColumnWidth: root._summaryLabelWidth
+                showDivider: true
+            }
+
+            VEGAKeyValueRow {
                 label: qsTr("MAVLink capabilities")
                 value: root._hasCaps ? root.capabilities.mavlinkCapabilitiesSummary : qsTr("Unknown")
                 labelColumnWidth: root._summaryLabelWidth
@@ -233,10 +388,27 @@ VEGAPageShell {
             }
 
             VEGAKeyValueRow {
-                label: qsTr("Connection")
-                value: root._hasCaps && root.capabilities.connectionDetail !== ""
-                           ? root.capabilities.connectionDetail
-                           : qsTr("Unavailable")
+                label: qsTr("Link & HEARTBEAT")
+                valueObjectName: "vegaSummary_heartbeatValue"
+                value: {
+                    if (!root._hasTelemetry || !root.telemetry.linkActive) {
+                        return qsTr("Disconnected")
+                    }
+                    if (root.telemetry.telemetryStale) {
+                        return qsTr("Telemetry stale")
+                    }
+                    const age = root.telemetry.lastHeartbeatAgeMs
+                    const ageText = age >= 0 ? qsTr("%1 ms").arg(age) : qsTr("--")
+                    return root.telemetry.heartbeatFresh
+                               ? qsTr("Connected · HB fresh (%1)").arg(ageText)
+                               : qsTr("Connected · HB stale (%1)").arg(ageText)
+                }
+                valueColor: !root._hasTelemetry || !root.telemetry.linkActive
+                                ? VEGATheme.statusNeutral
+                                : (root._hbLive ? VEGATheme.statusHealthy : VEGATheme.statusWarning)
+                detail: root._hasCaps && root.capabilities.connectionDetail !== ""
+                            ? root.capabilities.connectionDetail
+                            : qsTr("Other MAVLink messages do not keep HEARTBEAT status alive")
                 labelColumnWidth: root._summaryLabelWidth
                 showDivider: true
             }
@@ -256,11 +428,228 @@ VEGAPageShell {
                     return qsTr("%1 / %2").arg(root.capabilities.frameClassLabel).arg(root.capabilities.frameTypeLabel)
                 }
                 labelColumnWidth: root._summaryLabelWidth
+                showDivider: false
+            }
+        }
+
+        VEGACard {
+            objectName: "vegaSummary_telemetryCard"
+            Layout.fillWidth: true
+            Layout.fillHeight: root._twoColSummary
+            Layout.alignment: Qt.AlignTop
+            title: qsTr("Live System Health & Telemetry")
+            subtitle: qsTr("Measured MAVLink feeds (unavailable, stale, or non-finite fields are never fabricated)")
+
+            VEGAKeyValueRow {
+                label: qsTr("System health")
+                valueObjectName: "vegaSummary_systemHealthValue"
+                value: root._systemHealthSummaryValue
+                valueColor: root._systemHealthSummaryColor
+                detail: root._hasCaps ? root.capabilities.sysHealthDetail : qsTr("Awaiting HEARTBEAT")
+                labelColumnWidth: root._summaryLabelWidth
                 showDivider: true
             }
 
             VEGAKeyValueRow {
-                label: qsTr("Parameter storage")
+                label: qsTr("Attitude (roll / pitch / yaw)")
+                detail: qsTr("ATTITUDE #30 / VehicleFactGroup")
+                valueObjectName: "vegaSummary_attitudeValue"
+                value: (root._linkLive && root.telemetry.attitudeValid &&
+                        isFinite(root.telemetry.rollDeg) && isFinite(root.telemetry.pitchDeg) &&
+                        isFinite(root.telemetry.yawDeg))
+                           ? qsTr("%1° / %2° / %3°")
+                                 .arg(root.telemetry.rollDeg.toFixed(1))
+                                 .arg(root.telemetry.pitchDeg.toFixed(1))
+                                 .arg(root.telemetry.yawDeg.toFixed(1))
+                           : qsTr("Unavailable")
+                valueColor: (root._linkLive && root.telemetry.attitudeValid)
+                                ? VEGATheme.textPrimary
+                                : VEGATheme.statusNeutral
+                labelColumnWidth: root._summaryLabelWidth
+                showDivider: true
+            }
+
+            VEGAKeyValueRow {
+                label: qsTr("Barometric altitude")
+                detail: qsTr("HIGHRES_IMU #105 / GLOBAL_POSITION_INT #33 (DPS368)")
+                valueObjectName: "vegaSummary_baroAltValue"
+                value: {
+                    if (!root._linkLive || !root.telemetry.baroTelemetryValid ||
+                            !isFinite(root.telemetry.absPressureHpa)) {
+                        return qsTr("Unavailable")
+                    }
+                    if (root.telemetry.relativeAltValid && isFinite(root.telemetry.relativeAltM)) {
+                        return qsTr("%1 m AGL · %2 hPa")
+                                   .arg(root.telemetry.relativeAltM.toFixed(2))
+                                   .arg(root.telemetry.absPressureHpa.toFixed(1))
+                    }
+                    if (root.telemetry.pressureAltitudeValid && isFinite(root.telemetry.pressureAltM)) {
+                        return qsTr("%1 m · %2 hPa")
+                                   .arg(root.telemetry.pressureAltM.toFixed(2))
+                                   .arg(root.telemetry.absPressureHpa.toFixed(1))
+                    }
+                    return qsTr("%1 hPa (AGL unavailable)").arg(root.telemetry.absPressureHpa.toFixed(1))
+                }
+                valueColor: (root._linkLive && root.telemetry.baroTelemetryValid)
+                                ? VEGATheme.textPrimary
+                                : VEGATheme.statusNeutral
+                labelColumnWidth: root._summaryLabelWidth
+                showDivider: true
+            }
+
+            VEGAKeyValueRow {
+                label: qsTr("CPU load / loop rate")
+                detail: qsTr("SYS_STATUS #1 / CPU_PCT (%) / LOOP_HZ (Hz)")
+                valueObjectName: "vegaSummary_cpuLoadValue"
+                value: {
+                    if (!root._linkLive) {
+                        return qsTr("Unavailable")
+                    }
+                    const hasCpu = (root.telemetry.cpuPctValid && isFinite(root.telemetry.cpuPct)) ||
+                                   (root.telemetry.sysStatusValid && isFinite(root.telemetry.cpuLoadPct))
+                    const hasLoop = root.telemetry.loopHzValid && isFinite(root.telemetry.loopHz)
+                    if (!hasCpu && !hasLoop) {
+                        return qsTr("Unavailable")
+                    }
+                    const cpuText = (root.telemetry.cpuPctValid && isFinite(root.telemetry.cpuPct))
+                                        ? qsTr("%1%").arg(root.telemetry.cpuPct.toFixed(1))
+                                        : ((root.telemetry.sysStatusValid && isFinite(root.telemetry.cpuLoadPct))
+                                               ? qsTr("%1%").arg(root.telemetry.cpuLoadPct.toFixed(1))
+                                               : qsTr("--"))
+                    return hasLoop
+                               ? qsTr("%1 · %2 Hz").arg(cpuText).arg(root.telemetry.loopHz.toFixed(0))
+                               : cpuText
+                }
+                valueColor: (root._linkLive && (root.telemetry.cpuPctValid || root.telemetry.sysStatusValid ||
+                                                root.telemetry.loopHzValid))
+                                ? VEGATheme.textPrimary
+                                : VEGATheme.statusNeutral
+                labelColumnWidth: root._summaryLabelWidth
+                showDivider: true
+            }
+
+            VEGAKeyValueRow {
+                label: qsTr("RAM usage")
+                detail: qsTr("NAMED_VALUE_FLOAT RAM_PCT (low-priority rotation, 15 s timeout)")
+                valueObjectName: "vegaSummary_ramValue"
+                value: (root._linkLive && root.telemetry.ramPctValid && isFinite(root.telemetry.ramPct))
+                           ? qsTr("%1%").arg(root.telemetry.ramPct.toFixed(1))
+                           : qsTr("Unavailable")
+                valueColor: (root._linkLive && root.telemetry.ramPctValid && isFinite(root.telemetry.ramPct))
+                                ? (root.telemetry.ramPct >= 90 ? VEGATheme.statusWarning : VEGATheme.textPrimary)
+                                : VEGATheme.statusNeutral
+                labelColumnWidth: root._summaryLabelWidth
+                showDivider: true
+            }
+
+            VEGAKeyValueRow {
+                label: qsTr("Max task duration")
+                detail: qsTr("NAMED_VALUE_FLOAT TASK_MAX (worst task execution, 15 s timeout)")
+                valueObjectName: "vegaSummary_taskMaxValue"
+                value: (root._linkLive && root.telemetry.taskMaxValid && isFinite(root.telemetry.taskMaxUs))
+                           ? qsTr("%1 µs").arg(root.telemetry.taskMaxUs.toFixed(0))
+                           : qsTr("Unavailable")
+                valueColor: (root._linkLive && root.telemetry.taskMaxValid && isFinite(root.telemetry.taskMaxUs))
+                                ? VEGATheme.textPrimary
+                                : VEGATheme.statusNeutral
+                labelColumnWidth: root._summaryLabelWidth
+                showDivider: true
+            }
+
+            VEGAKeyValueRow {
+                label: qsTr("Battery voltage")
+                detail: qsTr("SYS_STATUS ADC · current / SoC unsupported")
+                valueObjectName: "vegaSummary_batteryValue"
+                value: (root._linkLive && root.telemetry.batteryVoltageValid &&
+                        isFinite(root.telemetry.batteryVoltageV))
+                           ? qsTr("%1 V").arg(root.telemetry.batteryVoltageV.toFixed(2))
+                           : qsTr("Unavailable")
+                valueColor: (root._linkLive && root.telemetry.batteryVoltageValid &&
+                             isFinite(root.telemetry.batteryVoltageV))
+                                ? VEGATheme.textPrimary
+                                : VEGATheme.statusNeutral
+                labelColumnWidth: root._summaryLabelWidth
+                showDivider: true
+            }
+
+            VEGAKeyValueRow {
+                objectName: "vegaSummary_modeRow"
+                label: qsTr("Reported mode / arm state")
+                detail: qsTr("HEARTBEAT #0 only")
+                value: {
+                    if (!root._hbLive) {
+                        return root._hasTelemetry && root.telemetry.linkActive && !root.telemetry.telemetryStale
+                                   ? qsTr("Unavailable (HEARTBEAT stale)")
+                                   : qsTr("Unavailable")
+                    }
+                    const mode = root.telemetry.flightModeLabel !== "" ? root.telemetry.flightModeLabel : qsTr("Unknown")
+                    const state = root.telemetry.armed ? qsTr("Armed") : qsTr("Disarmed")
+                    return qsTr("%1 · %2").arg(mode).arg(state)
+                }
+                valueColor: root._hbLive
+                                ? (root.telemetry.armed ? VEGATheme.statusWarning : VEGATheme.textPrimary)
+                                : VEGATheme.statusNeutral
+                labelColumnWidth: root._summaryLabelWidth
+                showDivider: false
+            }
+        }
+
+        VEGACard {
+            objectName: "vegaSummary_storageCard"
+            Layout.fillWidth: true
+            Layout.fillHeight: root._twoColSummary
+            Layout.alignment: Qt.AlignTop
+            title: qsTr("Storage Health")
+            subtitle: qsTr("MicroSD logging (SD_STATUS) kept strictly separate from U5 A/B NOR parameter flash")
+
+            VEGAKeyValueRow {
+                label: qsTr("MicroSD logging status")
+                valueObjectName: "vegaSummary_sdStatusValue"
+                value: (root._linkLive && root.telemetry.sdStatusValid)
+                           ? root.telemetry.sdStatusLabel
+                           : qsTr("Unavailable")
+                valueColor: (root._linkLive && root.telemetry.sdStatusValid)
+                                ? (root.telemetry.sdStatus === 3
+                                       ? VEGATheme.statusFault
+                                       : (root.telemetry.sdStatus === 1 || root.telemetry.sdStatus === 2
+                                              ? VEGATheme.statusHealthy
+                                              : VEGATheme.statusWarning))
+                                : VEGATheme.statusNeutral
+                detail: qsTr("NAMED_VALUE_INT SD_STATUS (0=idle/not mounted, 1=ready, 2=recording, 3=fault)")
+                labelColumnWidth: root._summaryLabelWidth
+                showDivider: true
+            }
+
+            VEGAKeyValueRow {
+                label: qsTr("Live STOR_SEQ telemetry")
+                valueObjectName: "vegaSummary_storSeqValue"
+                value: (root._linkLive && root.telemetry.storSeqValid)
+                           ? qsTr("seq %1").arg(root.telemetry.storSeq)
+                           : qsTr("Unavailable")
+                valueColor: (root._linkLive && root.telemetry.storSeqValid)
+                                ? VEGATheme.textPrimary
+                                : VEGATheme.statusNeutral
+                detail: qsTr("NAMED_VALUE_INT STOR_SEQ from firmware parameter store")
+                labelColumnWidth: root._summaryLabelWidth
+                showDivider: true
+            }
+
+            VEGAKeyValueRow {
+                label: qsTr("SPI / SD error counter")
+                valueObjectName: "vegaSummary_spiSdErrValue"
+                value: (root._linkLive && root.telemetry.sysStatusValid)
+                           ? String(root.telemetry.sysErrorsCount2)
+                           : qsTr("Unavailable")
+                valueColor: (root._linkLive && root.telemetry.sysStatusValid)
+                                ? (root.telemetry.sysErrorsCount2 > 0 ? VEGATheme.statusWarning : VEGATheme.textPrimary)
+                                : VEGATheme.statusNeutral
+                detail: qsTr("SYS_STATUS.errors_count2 (SPI / MicroSD cumulative error count)")
+                labelColumnWidth: root._summaryLabelWidth
+                showDivider: true
+            }
+
+            VEGAKeyValueRow {
+                label: qsTr("Parameter storage (U5 flash)")
                 valueObjectName: "vegaSummary_paramStorageValue"
                 value: {
                     if (!root._controller) {
@@ -285,7 +674,7 @@ VEGAPageShell {
                     return base
                 }
                 valueColor: (root._controller && (root._controller.dirtyCount > 0 || root._controller.flashDirtyCount > 0 ||
-                                                 root._controller.hasRebootRequired))
+                                                 root._controller.hasRebootRequired || root._controller.storageFallbackActive))
                                 ? VEGATheme.warningText
                                 : VEGATheme.textPrimary
                 detail: {
@@ -294,7 +683,7 @@ VEGAPageShell {
                     }
                     if (!root._controller.calVolatile) {
                         if (root._controller.hasRebootRequired ||
-                            (root._hasTelemetry && root.telemetry.prearmRebootRequired)) {
+                            (root._hbLive && root.telemetry.prearmRebootRequired)) {
                             return qsTr("U5 A/B flash active · Reboot required to apply frame/orientation changes")
                         }
                         if (root._controller.storageFallbackActive) {
@@ -311,135 +700,37 @@ VEGAPageShell {
                                : qsTr("Volatile RAM table · changes reset on power cycle")
                 }
                 labelColumnWidth: root._summaryLabelWidth
-                showDivider: false
+                showDivider: true
+            }
+
+            Flow {
+                Layout.fillWidth: true
+                spacing: VEGATheme.controlGap
+
+                QGCButton {
+                    objectName: "vegaSummary_openParamsBtn"
+                    text: qsTr("Open Parameters")
+                    onClicked: root.navigateToSection("parameters")
+                }
+
+                QGCButton {
+                    objectName: "vegaSummary_openIntelBtn"
+                    text: qsTr("Open Flight Intelligence")
+                    onClicked: root.navigateToSection("intelligence")
+                }
             }
         }
 
         VEGACard {
-            objectName: "vegaSummary_telemetryCard"
+            objectName: "vegaSummary_commsCard"
             Layout.fillWidth: true
             Layout.fillHeight: root._twoColSummary
             Layout.alignment: Qt.AlignTop
-            title: qsTr("Live Telemetry")
-            subtitle: qsTr("Measured MAVLink feeds (unavailable fields are never fabricated)")
+            title: qsTr("Communication Diagnostics")
+            subtitle: qsTr("Unavailable counters are never shown as zero errors")
 
             VEGAKeyValueRow {
-                label: qsTr("System health")
-                valueObjectName: "vegaSummary_systemHealthValue"
-                value: root._systemHealthSummaryValue
-                valueColor: root._systemHealthSummaryColor
-                detail: root._hasCaps ? root.capabilities.sysHealthDetail : qsTr("Awaiting HEARTBEAT")
-                labelColumnWidth: root._summaryLabelWidth
-                showDivider: true
-            }
-
-            VEGAKeyValueRow {
-                label: qsTr("Attitude (roll / pitch / yaw)")
-                detail: qsTr("ATTITUDE / VehicleFactGroup")
-                valueObjectName: "vegaSummary_attitudeValue"
-                value: (root._hasTelemetry && root.telemetry.attitudeValid)
-                           ? qsTr("%1° / %2° / %3°")
-                                 .arg(root.telemetry.rollDeg.toFixed(1))
-                                 .arg(root.telemetry.pitchDeg.toFixed(1))
-                                 .arg(root.telemetry.yawDeg.toFixed(1))
-                           : qsTr("Unavailable")
-                valueColor: (root._hasTelemetry && root.telemetry.attitudeValid)
-                                ? VEGATheme.textPrimary
-                                : VEGATheme.muted
-                labelColumnWidth: root._summaryLabelWidth
-                showDivider: true
-            }
-
-            VEGAKeyValueRow {
-                label: qsTr("Barometric altitude")
-                detail: qsTr("HIGHRES_IMU / GLOBAL_POSITION_INT")
-                valueObjectName: "vegaSummary_baroAltValue"
-                value: {
-                    if (!root._hasTelemetry || !root.telemetry.baroTelemetryValid) {
-                        return qsTr("Unavailable")
-                    }
-                    if (root.telemetry.relativeAltValid) {
-                        return qsTr("%1 m AGL · %2 hPa")
-                                   .arg(root.telemetry.relativeAltM.toFixed(2))
-                                   .arg(root.telemetry.absPressureHpa.toFixed(1))
-                    }
-                    return qsTr("%1 m · %2 hPa")
-                               .arg(root.telemetry.pressureAltM.toFixed(2))
-                               .arg(root.telemetry.absPressureHpa.toFixed(1))
-                }
-                valueColor: (root._hasTelemetry && root.telemetry.baroTelemetryValid)
-                                ? VEGATheme.textPrimary
-                                : VEGATheme.muted
-                labelColumnWidth: root._summaryLabelWidth
-                showDivider: true
-            }
-
-            VEGAKeyValueRow {
-                label: qsTr("CPU load / loop rate")
-                detail: qsTr("SYS_STATUS / CPU_PCT / LOOP_HZ")
-                valueObjectName: "vegaSummary_cpuLoadValue"
-                value: {
-                    if (!root._hasTelemetry) {
-                        return qsTr("Unavailable")
-                    }
-                    const hasCpu = root.telemetry.cpuPctValid || root.telemetry.sysStatusValid
-                    const hasLoop = root.telemetry.loopHzValid
-                    if (!hasCpu && !hasLoop) {
-                        return qsTr("Unavailable")
-                    }
-                    const cpuText = root.telemetry.cpuPctValid
-                                        ? qsTr("%1%").arg(root.telemetry.cpuPct.toFixed(1))
-                                        : (root.telemetry.sysStatusValid
-                                               ? qsTr("%1%").arg(root.telemetry.cpuLoadPct.toFixed(1))
-                                               : qsTr("--"))
-                    return hasLoop
-                               ? qsTr("%1 · %2 Hz").arg(cpuText).arg(root.telemetry.loopHz.toFixed(0))
-                               : cpuText
-                }
-                valueColor: (root._hasTelemetry && (root.telemetry.cpuPctValid || root.telemetry.sysStatusValid || root.telemetry.loopHzValid))
-                                ? VEGATheme.textPrimary
-                                : VEGATheme.muted
-                labelColumnWidth: root._summaryLabelWidth
-                showDivider: true
-            }
-
-            VEGAKeyValueRow {
-                label: qsTr("Battery voltage")
-                detail: qsTr("SYS_STATUS ADC · current / SoC unsupported")
-                valueObjectName: "vegaSummary_batteryValue"
-                value: {
-                    if (root._hasTelemetry && root.telemetry.batteryVoltageValid) {
-                        return qsTr("%1 V").arg(root.telemetry.batteryVoltageV.toFixed(2))
-                    }
-                    if (root._hasCaps && root.capabilities.batteryVoltageKnown) {
-                        return qsTr("%1 V").arg(root.capabilities.batteryVoltageV.toFixed(2))
-                    }
-                    return qsTr("Unavailable")
-                }
-                valueColor: ((root._hasTelemetry && root.telemetry.batteryVoltageValid) ||
-                             (root._hasCaps && root.capabilities.batteryVoltageKnown))
-                                ? VEGATheme.textPrimary
-                                : VEGATheme.muted
-                labelColumnWidth: root._summaryLabelWidth
-                showDivider: true
-            }
-
-            VEGAKeyValueRow {
-                objectName: "vegaSummary_modeRow"
-                label: qsTr("Reported mode / arm state")
-                value: {
-                    if (!root._hasTelemetry || !root.telemetry.linkActive || root.telemetry.telemetryStale) {
-                        return qsTr("Unavailable")
-                    }
-                    const state = root.telemetry.armed ? qsTr("Armed") : qsTr("Disarmed")
-                    return qsTr("%1 · %2").arg(root.telemetry.flightModeLabel).arg(state)
-                }
-                labelColumnWidth: root._summaryLabelWidth
-                showDivider: true
-            }
-
-            VEGAKeyValueRow {
-                label: qsTr("MAVLink RX / packet loss")
+                label: qsTr("Host RX rate / packet loss")
                 valueObjectName: "vegaSummary_linkStatsValue"
                 value: {
                     if (!root._hasTelemetry || !root.telemetry.linkActive) {
@@ -455,14 +746,73 @@ VEGAPageShell {
                 }
                 valueColor: (root._hasTelemetry && root.telemetry.linkActive)
                                 ? (root.telemetry.hostLossPercent >= 5.0 ? VEGATheme.warningText : VEGATheme.textPrimary)
-                                : VEGATheme.muted
+                                : VEGATheme.statusNeutral
                 detail: (root._hasTelemetry && root.telemetry.linkActive)
-                            ? qsTr("Host RX %1 pkts (%2 lost) · FW err %3 · HB jitter %4 ms")
+                            ? qsTr("Host RX %1 pkts (%2 lost) · HB jitter %3 ms")
                                   .arg(root.telemetry.hostRxCount)
                                   .arg(root.telemetry.hostLossCount)
-                                  .arg(root.telemetry.commErrors)
                                   .arg(root.telemetry.heartbeatJitterMs.toFixed(1))
                             : qsTr("Not connected — awaiting active MAVLink link")
+                labelColumnWidth: root._summaryLabelWidth
+                showDivider: true
+            }
+
+            VEGAKeyValueRow {
+                label: qsTr("UART RX errors (RX_ERR)")
+                valueObjectName: "vegaSummary_rxErrValue"
+                value: (root._linkLive && root.telemetry.rxErrors >= 0)
+                           ? String(root.telemetry.rxErrors)
+                           : qsTr("Unavailable")
+                valueColor: (root._linkLive && root.telemetry.rxErrors >= 0)
+                                ? (root.telemetry.rxErrors > 0 ? VEGATheme.statusWarning : VEGATheme.textPrimary)
+                                : VEGATheme.statusNeutral
+                detail: qsTr("UART line errors + hardware overruns (15 s timeout)")
+                labelColumnWidth: root._summaryLabelWidth
+                showDivider: true
+            }
+
+            VEGAKeyValueRow {
+                label: qsTr("UART RX overflow (RX_OVF)")
+                valueObjectName: "vegaSummary_rxOvfValue"
+                value: (root._linkLive && root.telemetry.rxOverflow >= 0)
+                           ? String(root.telemetry.rxOverflow)
+                           : qsTr("Unavailable")
+                valueColor: (root._linkLive && root.telemetry.rxOverflow >= 0)
+                                ? (root.telemetry.rxOverflow > 0 ? VEGATheme.statusWarning : VEGATheme.textPrimary)
+                                : VEGATheme.statusNeutral
+                detail: qsTr("UART RX ring-buffer overflow count (15 s timeout)")
+                labelColumnWidth: root._summaryLabelWidth
+                showDivider: true
+            }
+
+            VEGAKeyValueRow {
+                label: qsTr("FW TX drops (errors_comm)")
+                valueObjectName: "vegaSummary_txDropsValue"
+                value: (root._linkLive && root.telemetry.sysStatusValid)
+                           ? qsTr("%1 (%2% drop)").arg(root.telemetry.commErrors).arg(root.telemetry.commDropRatePct.toFixed(2))
+                           : qsTr("Unavailable")
+                valueColor: (root._linkLive && root.telemetry.sysStatusValid)
+                                ? (root.telemetry.commErrors > 0 ? VEGATheme.statusWarning : VEGATheme.textPrimary)
+                                : VEGATheme.statusNeutral
+                detail: qsTr("SYS_STATUS.errors_comm = firmware TX drops (not RX errors)")
+                labelColumnWidth: root._summaryLabelWidth
+                showDivider: true
+            }
+
+            VEGAKeyValueRow {
+                label: qsTr("I2C / Overruns / Watchdog")
+                valueObjectName: "vegaSummary_sysErrCountersValue"
+                value: (root._linkLive && root.telemetry.sysStatusValid)
+                           ? qsTr("I2C %1 · OVR %2 · WDT %3")
+                                 .arg(root.telemetry.sysErrorsCount1)
+                                 .arg(root.telemetry.sysErrorsCount3)
+                                 .arg(root.telemetry.sysErrorsCount4)
+                           : qsTr("Unavailable")
+                valueColor: (root._linkLive && root.telemetry.sysStatusValid)
+                                ? ((root.telemetry.sysErrorsCount1 > 0 || root.telemetry.sysErrorsCount3 > 0 ||
+                                    root.telemetry.sysErrorsCount4 > 0) ? VEGATheme.statusWarning : VEGATheme.textPrimary)
+                                : VEGATheme.statusNeutral
+                detail: qsTr("SYS_STATUS errors_count1 (I2C recoveries), count3 (loop overruns), count4 (watchdog resets)")
                 labelColumnWidth: root._summaryLabelWidth
                 showDivider: false
             }
@@ -496,8 +846,10 @@ VEGAPageShell {
                 QGCLabel {
                     Layout.fillWidth: true
                     text: {
-                        if (!root._hasTelemetry || !root.telemetry.linkActive || root.telemetry.telemetryStale) {
-                            return qsTr("Pre-arm bitmask unavailable")
+                        if (!root._hbLive) {
+                            return root._hasTelemetry && root.telemetry.linkActive && !root.telemetry.telemetryStale
+                                       ? qsTr("Pre-arm bitmask unavailable (HEARTBEAT stale)")
+                                       : qsTr("Pre-arm bitmask unavailable")
                         }
                         if (root.telemetry.prearmMaskValid) {
                             if (root.telemetry.prearmMask === 0) {
@@ -511,7 +863,9 @@ VEGAPageShell {
                                    ? qsTr("Pre-arm blocked in SYS_STATUS")
                                    : qsTr("Bitmask not yet received")
                     }
-                    color: root._prearmBlocked ? VEGATheme.warningText : VEGATheme.textPrimary
+                    color: !root._hbLive || !root.telemetry.prearmMaskValid
+                               ? VEGATheme.statusNeutral
+                               : (root._prearmBlocked ? VEGATheme.warningText : VEGATheme.statusHealthy)
                     font.bold: true
                     wrapMode: Text.WordWrap
                 }
@@ -609,7 +963,12 @@ VEGAPageShell {
                             QGCButton {
                                 objectName: "vegaSummary_prearmJump_" + blockerRow.modelData.key
                                 text: qsTr("Open Page")
-                                onClicked: root.navigateToSection(blockerRow.modelData.sectionId)
+                                enabled: Boolean(blockerRow.modelData.sectionId && blockerRow.modelData.sectionId !== "")
+                                onClicked: {
+                                    if (blockerRow.modelData.sectionId && blockerRow.modelData.sectionId !== "") {
+                                        root.navigateToSection(blockerRow.modelData.sectionId)
+                                    }
+                                }
                             }
                         }
                     }
@@ -708,15 +1067,14 @@ VEGAPageShell {
 
                 QGCButton {
                     objectName: "vegaSummary_armButton"
-                    text: (root._hasTelemetry && root.telemetry.armed) ? qsTr("Disarm Vehicle") : qsTr("Arm Vehicle")
-                    primary: (root._hasTelemetry && root.telemetry.armed) || root._canNormalArm
-                    enabled: root._hasTelemetry && root.telemetry.linkActive && !root.telemetry.telemetryStale &&
-                             (root.telemetry.armed || root._canNormalArm)
+                    text: (root._hbLive && root.telemetry.armed) ? qsTr("Disarm Vehicle") : qsTr("Arm Vehicle")
+                    primary: (root._hbLive && root.telemetry.armed) || root._canNormalArm
+                    enabled: root._hbLive && (root.telemetry.armed || root._canNormalArm)
                     onClicked: {
-                        if (root.activeVehicle) {
-                            const nextArm = !(root._hasTelemetry && root.telemetry.armed)
-                            root.activeVehicle.sendMavCommand(root.activeVehicle.defaultComponentId(), 400, true,
-                                                              nextArm ? 1.0 : 0.0, 0.0)
+                        if (root.activeVehicle && root._hbLive) {
+                            const nextArm = !root.telemetry.armed
+                            root.activeVehicle.sendCommand(root.telemetry.defaultComponentId, 400, true,
+                                                           nextArm ? 1.0 : 0.0, 0.0)
                         }
                     }
                 }
@@ -730,14 +1088,14 @@ VEGAPageShell {
                     id: summaryModeCombo
                     objectName: "vegaSummary_modeCombo"
                     Layout.preferredWidth: ScreenTools.defaultFontPixelWidth * 18
-                    enabled: root.activeVehicle !== null && root._hasTelemetry && root.telemetry.linkActive &&
-                             !root.telemetry.telemetryStale && root.activeVehicle.flightModeSetAvailable
+                    enabled: root.activeVehicle !== null && root._hbLive &&
+                             root.activeVehicle.flightModeSetAvailable
                     model: root.activeVehicle ? root.activeVehicle.flightModes : []
                     currentIndex: (root.activeVehicle && root.activeVehicle.flightModes)
                                       ? root.activeVehicle.flightModes.indexOf(root.activeVehicle.flightMode)
                                       : -1
                     onActivated: function(index) {
-                        if (root.activeVehicle && index >= 0) {
+                        if (root.activeVehicle && root._hbLive && index >= 0) {
                             root.activeVehicle.setFlightMode(root.activeVehicle.flightModes[index])
                         }
                     }

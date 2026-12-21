@@ -1,5 +1,9 @@
 #include "VEGAVehicleConfigUITest.h"
 
+#include <algorithm>
+#include <cstring>
+#include <limits>
+
 #include <QtCore/QDir>
 #include <QtCore/QPointer>
 #include <QtCore/QRegularExpression>
@@ -9,6 +13,7 @@
 #include <QtTest/QTest>
 
 #include "AutoPilotPlugin.h"
+#include "MAVLinkLib.h"
 #include "MockLink.h"
 #include "VEGAAutoPilotPlugin.h"
 #include "VEGACapabilityModel.h"
@@ -598,6 +603,380 @@ void VEGAVehicleConfigUITest::_testVegaPhase4FlightOpsAndPlanViewUI()
             QVERIFY(statusHint);
             QVERIFY(
                 !statusHint->property("text").toString().contains(QStringLiteral("unsupported"), Qt::CaseInsensitive));
+        });
+}
+
+void VEGAVehicleConfigUITest::_testVegaFlightOpsCommandGatesUI()
+{
+    runWithMockLink(
+        [] { return MockLink::startVegaAriesMockLink(); },
+        [&](QPointer<MockLink> mockLink, Vehicle* vehicle) {
+            QVERIFY(vehicle);
+            auto* const autoPilot = qobject_cast<VEGAAutoPilotPlugin*>(vehicle->autopilotPlugin());
+            QVERIFY(autoPilot);
+            VEGATelemetryModel* const telemetry = autoPilot->telemetry();
+            VEGACapabilityModel* const capabilities = autoPilot->capabilities();
+            QVERIFY(telemetry && capabilities);
+
+            const auto rowValue = [&](const QString& objName) {
+                QQuickItem* const row = findVisibleItemScrolled(objName, QStringLiteral("vegaFlightOps_root"));
+                return row ? row->property("value").toString() : QString();
+            };
+
+            navigateToConfigureView();
+            if (QTest::currentTestFailed()) {
+                return;
+            }
+            QVERIFY(clickButtonScrolled(QStringLiteral("vegaConfig_nav_flightOps"),
+                                        QStringLiteral("vegaConfig_navFlickable")));
+            QVERIFY(findVisibleItem(_rootItem, QStringLiteral("vegaFlightOps_root"), 3000));
+
+            // Suspend MockLink periodic telemetry only after navigating to Flight Ops so
+            // slow offscreen page load cannot trip VehicleLinkManager::communicationLost().
+            mockLink->setVegaTelemetrySuspended(true);
+
+            const uint8_t sysId = static_cast<uint8_t>(vehicle->id());
+            const uint8_t compId = static_cast<uint8_t>(vehicle->defaultComponentId());
+            const auto sendMsg = [&](const mavlink_message_t& m) { emit vehicle->mavlinkMessageReceived(m); };
+
+            const auto sendHeartbeatArmed = [&]() {
+                mavlink_message_t msg{};
+                mavlink_heartbeat_t hb{};
+                hb.type = MAV_TYPE_QUADROTOR;
+                hb.autopilot = MAV_AUTOPILOT_GENERIC;
+                hb.base_mode = MAV_MODE_FLAG_CUSTOM_MODE_ENABLED | MAV_MODE_FLAG_SAFETY_ARMED;
+                hb.system_status = MAV_STATE_ACTIVE;
+                mavlink_msg_heartbeat_encode(sysId, compId, &msg, &hb);
+                sendMsg(msg);
+            };
+            const auto sendSysStatusBaro = [&](bool baroOk) {
+                mavlink_message_t msg{};
+                mavlink_sys_status_t sys{};
+                sys.onboard_control_sensors_present = MAV_SYS_STATUS_SENSOR_ABSOLUTE_PRESSURE;
+                sys.onboard_control_sensors_enabled = MAV_SYS_STATUS_SENSOR_ABSOLUTE_PRESSURE;
+                sys.onboard_control_sensors_health = baroOk ? MAV_SYS_STATUS_SENSOR_ABSOLUTE_PRESSURE : 0U;
+                sys.voltage_battery = 11850;
+                sys.current_battery = -1;
+                sys.battery_remaining = -1;
+                mavlink_msg_sys_status_encode(sysId, compId, &msg, &sys);
+                sendMsg(msg);
+            };
+            const auto sendAttitude = [&](float rollRad) {
+                mavlink_message_t msg{};
+                mavlink_attitude_t att{};
+                att.roll = rollRad;
+                att.pitch = 0.0f;
+                att.yaw = 0.1f;
+                mavlink_msg_attitude_encode(sysId, compId, &msg, &att);
+                sendMsg(msg);
+            };
+            const auto sendHighresBaro = [&]() {
+                mavlink_message_t msg{};
+                mavlink_highres_imu_t imu{};
+                imu.abs_pressure = 1011.2f;
+                imu.pressure_alt = 4.2f;
+                imu.fields_updated = 0x0A00U;
+                mavlink_msg_highres_imu_encode(sysId, compId, &msg, &imu);
+                sendMsg(msg);
+            };
+            const auto sendRelAlt = [&](int32_t relAltMm) {
+                mavlink_message_t msg{};
+                mavlink_global_position_int_t pos{};
+                pos.lat = 374220000;
+                pos.lon = -1220841000;
+                pos.alt = 42000;
+                pos.relative_alt = relAltMm;
+                mavlink_msg_global_position_int_encode(sysId, compId, &msg, &pos);
+                sendMsg(msg);
+            };
+            const auto sendGps = [&](uint8_t fixType) {
+                mavlink_message_t msg{};
+                mavlink_gps_raw_int_t gps{};
+                gps.fix_type = fixType;
+                gps.lat = 374220000;
+                gps.lon = -1220841000;
+                gps.alt = 42000;
+                gps.eph = 100;
+                gps.vel = 200;
+                gps.cog = 9000;
+                gps.satellites_visible = 10;
+                mavlink_msg_gps_raw_int_encode(sysId, compId, &msg, &gps);
+                sendMsg(msg);
+            };
+            const auto sendHome = [&]() {
+                mavlink_message_t msg{};
+                mavlink_home_position_t home{};
+                home.latitude = 374220000;
+                home.longitude = -1220841000;
+                home.altitude = 42000;
+                mavlink_msg_home_position_encode(sysId, compId, &msg, &home);
+                mockLink->respondWithMavlinkMessage(msg);
+            };
+
+            // 1. Force Arm and Loiter are permanently disabled and send no commands
+            QQuickItem* const btnForceArm =
+                findVisibleItemScrolled(QStringLiteral("vegaFlightOps_btnForceArm"),
+                                        QStringLiteral("vegaFlightOps_root"));
+            QQuickItem* const btnHold =
+                findVisibleItemScrolled(QStringLiteral("vegaFlightOps_btnHold"), QStringLiteral("vegaFlightOps_root"));
+            QVERIFY(btnForceArm && btnHold);
+            QCOMPARE(btnForceArm->isEnabled(), false);
+            QCOMPARE(btnHold->isEnabled(), false);
+            QCOMPARE(btnForceArm->property("text").toString(), QStringLiteral("Force Arm Disabled"));
+            QCOMPARE(btnHold->property("text").toString(), QStringLiteral("Position Hold Not Implemented"));
+            QVERIFY(rowValue(QStringLiteral("vegaFlightOps_forceArmReasonRow"))
+                        .contains(QStringLiteral("FLIGHT_UNLOCK")));
+            QVERIFY(rowValue(QStringLiteral("vegaFlightOps_loiterReasonRow"))
+                        .contains(QStringLiteral("Position Hold Not Implemented")));
+            QMetaObject::invokeMethod(btnForceArm, "clicked");
+            QMetaObject::invokeMethod(btnHold, "clicked");
+            QCOMPARE(telemetry->commandHistoryCount(), 0);
+
+            // 2. Armed with valid att/baro/alt/3D GNSS but NO home -> Takeoff & Land enabled, RTL blocked
+            QVERIFY(!vehicle->homePosition().isValid());
+            sendHeartbeatArmed();
+            sendSysStatusBaro(true);
+            sendAttitude(0.05f);
+            sendHighresBaro();
+            sendRelAlt(4200);
+            sendGps(GPS_FIX_TYPE_3D_FIX);
+            QTRY_VERIFY_WITH_TIMEOUT(telemetry->heartbeatFresh() && telemetry->armed() && telemetry->attitudeValid() &&
+                                         telemetry->baroHealthy() && telemetry->relativeAltValid() &&
+                                         telemetry->gnssFixValid(),
+                                     TestTimeout::mediumMs());
+            QVERIFY(verifyEnabled(QStringLiteral("vegaFlightOps_btnTakeoff"), true, QStringLiteral("Takeoff")));
+            QVERIFY(verifyEnabled(QStringLiteral("vegaFlightOps_btnLand"), true, QStringLiteral("Land")));
+            QVERIFY(verifyEnabled(QStringLiteral("vegaFlightOps_btnRtl"), false, QStringLiteral("RTL without home")));
+            QVERIFY(rowValue(QStringLiteral("vegaFlightOps_rtlReasonRow"))
+                        .contains(QStringLiteral("home position invalid")));
+
+            // 3. Valid home enables RTL
+            sendHome();
+            sendHeartbeatArmed();
+            QTRY_VERIFY_WITH_TIMEOUT(vehicle->homePosition().isValid(), TestTimeout::mediumMs());
+            QVERIFY(verifyEnabled(QStringLiteral("vegaFlightOps_btnRtl"), true, QStringLiteral("RTL with home")));
+
+            // 4. 2D GNSS blocks RTL only
+            sendHeartbeatArmed();
+            sendGps(GPS_FIX_TYPE_2D_FIX);
+            QTRY_VERIFY_WITH_TIMEOUT(telemetry->gnssFixType() == 2, TestTimeout::mediumMs());
+            QVERIFY(verifyEnabled(QStringLiteral("vegaFlightOps_btnRtl"), false, QStringLiteral("RTL on 2D fix")));
+            QVERIFY(rowValue(QStringLiteral("vegaFlightOps_rtlReasonRow"))
+                        .contains(QStringLiteral("GNSS 3D fix unavailable")));
+            QVERIFY(verifyEnabled(QStringLiteral("vegaFlightOps_btnLand"), true, QStringLiteral("Land on 2D fix")));
+            sendGps(GPS_FIX_TYPE_3D_FIX);
+
+            // 5. Invalid attitude (NaN) blocks Takeoff, Land, RTL
+            sendHeartbeatArmed();
+            sendAttitude(std::numeric_limits<float>::quiet_NaN());
+            QTRY_VERIFY_WITH_TIMEOUT(!telemetry->attitudeValid(), TestTimeout::mediumMs());
+            QVERIFY(verifyEnabled(QStringLiteral("vegaFlightOps_btnTakeoff"), false, QStringLiteral("Takeoff no att")));
+            QVERIFY(verifyEnabled(QStringLiteral("vegaFlightOps_btnLand"), false, QStringLiteral("Land no att")));
+            QVERIFY(verifyEnabled(QStringLiteral("vegaFlightOps_btnRtl"), false, QStringLiteral("RTL no att")));
+            QVERIFY(rowValue(QStringLiteral("vegaFlightOps_landReasonRow"))
+                        .contains(QStringLiteral("attitude invalid")));
+            sendAttitude(0.05f);
+
+            // 6. Unhealthy barometer blocks Takeoff, Land, RTL
+            sendHeartbeatArmed();
+            sendSysStatusBaro(false);
+            QTRY_VERIFY_WITH_TIMEOUT(!telemetry->baroHealthy() && !telemetry->relativeAltValid(),
+                                     TestTimeout::mediumMs());
+            QVERIFY(verifyEnabled(QStringLiteral("vegaFlightOps_btnTakeoff"), false, QStringLiteral("Takeoff no baro")));
+            QVERIFY(verifyEnabled(QStringLiteral("vegaFlightOps_btnLand"), false, QStringLiteral("Land no baro")));
+            QVERIFY(verifyEnabled(QStringLiteral("vegaFlightOps_btnRtl"), false, QStringLiteral("RTL no baro")));
+            QVERIFY(rowValue(QStringLiteral("vegaFlightOps_landReasonRow"))
+                        .contains(QStringLiteral("barometer unhealthy")));
+            sendHeartbeatArmed();
+            sendSysStatusBaro(true);
+            sendHighresBaro();
+            sendRelAlt(4200);
+            QTRY_VERIFY_WITH_TIMEOUT(telemetry->baroHealthy() && telemetry->relativeAltValid(),
+                                     TestTimeout::mediumMs());
+
+            // 7. Invalid relative altitude (INT32_MAX) blocks Takeoff, Land, RTL
+            sendRelAlt(std::numeric_limits<int32_t>::max());
+            QTRY_VERIFY_WITH_TIMEOUT(!telemetry->relativeAltValid(), TestTimeout::mediumMs());
+            QVERIFY(verifyEnabled(QStringLiteral("vegaFlightOps_btnTakeoff"), false, QStringLiteral("Takeoff bad alt")));
+            QVERIFY(verifyEnabled(QStringLiteral("vegaFlightOps_btnLand"), false, QStringLiteral("Land bad alt")));
+            QVERIFY(verifyEnabled(QStringLiteral("vegaFlightOps_btnRtl"), false, QStringLiteral("RTL bad alt")));
+            QVERIFY(rowValue(QStringLiteral("vegaFlightOps_takeoffReasonRow"))
+                        .contains(QStringLiteral("relative altitude invalid")));
+            sendRelAlt(4200);
+            sendHeartbeatArmed();
+
+            // 8. Stale HEARTBEAT blocks Takeoff/Land/RTL while keeping Abort (185) available if supported
+            telemetry->setStaleTimeoutMs(180);
+            QTRY_VERIFY_WITH_TIMEOUT(([&]() {
+                                         sendSysStatusBaro(true);
+                                         telemetry->evaluateStaleness();
+                                         return !telemetry->heartbeatFresh();
+                                     })(),
+                                     1500);
+            QVERIFY(verifyEnabled(QStringLiteral("vegaFlightOps_btnTakeoff"), false, QStringLiteral("Takeoff stale HB")));
+            QVERIFY(verifyEnabled(QStringLiteral("vegaFlightOps_btnLand"), false, QStringLiteral("Land stale HB")));
+            QVERIFY(verifyEnabled(QStringLiteral("vegaFlightOps_btnRtl"), false, QStringLiteral("RTL stale HB")));
+            QVERIFY(rowValue(QStringLiteral("vegaFlightOps_landReasonRow"))
+                        .contains(QStringLiteral("HEARTBEAT stale")));
+            if (capabilities->flightTerminationSupported()) {
+                QVERIFY(verifyEnabled(QStringLiteral("vegaFlightOps_btnAbort"), true,
+                                      QStringLiteral("Abort on stale HB")));
+                QVERIFY(rowValue(QStringLiteral("vegaFlightOps_abortReasonRow"))
+                            .contains(QStringLiteral("stale HEARTBEAT")));
+            }
+        });
+}
+
+void VEGAVehicleConfigUITest::_testVegaSummaryAuditAndLayoutsUI()
+{
+    runWithMockLink(
+        [] { return MockLink::startVegaAriesMockLink(); },
+        [&](QPointer<MockLink> mockLink, Vehicle* vehicle) {
+            QVERIFY(vehicle);
+            auto* const autoPilot = qobject_cast<VEGAAutoPilotPlugin*>(vehicle->autopilotPlugin());
+            QVERIFY(autoPilot);
+            VEGATelemetryModel* const telemetry = autoPilot->telemetry();
+            QVERIFY(telemetry);
+
+            navigateToConfigureView();
+            if (QTest::currentTestFailed()) {
+                return;
+            }
+            QVERIFY(clickButtonScrolled(QStringLiteral("vegaConfig_nav_summary"),
+                                        QStringLiteral("vegaConfig_navFlickable")));
+            QVERIFY(findVisibleItem(_rootItem, QStringLiteral("vegaSummary_root"), 3000));
+
+            // Suspend periodic telemetry after Summary loads so offscreen rendering cannot trip commLost.
+            mockLink->setVegaTelemetrySuspended(true);
+            const uint8_t sysId = static_cast<uint8_t>(vehicle->id());
+            const uint8_t compId = static_cast<uint8_t>(vehicle->defaultComponentId());
+
+            const auto sendHeartbeat = [&]() {
+                mavlink_message_t msg{};
+                mavlink_heartbeat_t hb{};
+                hb.type = MAV_TYPE_QUADROTOR;
+                hb.autopilot = MAV_AUTOPILOT_GENERIC;
+                hb.base_mode = MAV_MODE_FLAG_CUSTOM_MODE_ENABLED;
+                hb.system_status = MAV_STATE_STANDBY;
+                mavlink_msg_heartbeat_encode(sysId, compId, &msg, &hb);
+                emit vehicle->mavlinkMessageReceived(msg);
+            };
+            const auto sendSysStatus = [&](uint16_t errComm, uint16_t spiSdErr) {
+                mavlink_message_t msg{};
+                mavlink_sys_status_t sys{};
+                sys.voltage_battery = 11850;
+                sys.current_battery = -1;
+                sys.battery_remaining = -1;
+                sys.errors_comm = errComm;
+                sys.errors_count2 = spiSdErr;
+                mavlink_msg_sys_status_encode(sysId, compId, &msg, &sys);
+                emit vehicle->mavlinkMessageReceived(msg);
+            };
+            const auto sendNvf = [&](const char* name, float value) {
+                mavlink_message_t msg{};
+                mavlink_named_value_float_t nvf{};
+                std::memcpy(nvf.name, name, std::min(std::strlen(name), sizeof(nvf.name)));
+                nvf.value = value;
+                mavlink_msg_named_value_float_encode(sysId, compId, &msg, &nvf);
+                emit vehicle->mavlinkMessageReceived(msg);
+            };
+            const auto sendNvi = [&](const char* name, int32_t value) {
+                mavlink_message_t msg{};
+                mavlink_named_value_int_t nvi{};
+                std::memcpy(nvi.name, name, std::min(std::strlen(name), sizeof(nvi.name)));
+                nvi.value = value;
+                mavlink_msg_named_value_int_encode(sysId, compId, &msg, &nvi);
+                emit vehicle->mavlinkMessageReceived(msg);
+            };
+            const auto textOf = [&](const QString& objName) {
+                QQuickItem* const item = findVisibleItemScrolled(objName, QStringLiteral("vegaSummary_root"));
+                return item ? item->property("text").toString() : QString();
+            };
+
+            // 1. Live identity, health, storage, and comms metrics
+            // Use a generous stale window while scrolling slow offscreen QML rows; step 3 tests staleness explicitly.
+            telemetry->setStaleTimeoutMs(15000);
+            sendHeartbeat();
+            sendSysStatus(2, 1);
+            sendNvf("SYS_HLTH", 0.0f);
+            sendNvf("RAM_PCT", 61.5f);
+            sendNvf("TASK_MAX", 420.0f);
+            sendNvf("RX_ERR", 4.0f);
+            sendNvf("RX_OVF", 1.0f);
+            sendNvi("SD_STATUS", 1);
+            sendNvi("STOR_SEQ", 7);
+            sendNvi("PREARM_MSK", static_cast<int32_t>(1U << 15));
+            QTRY_VERIFY_WITH_TIMEOUT(telemetry->heartbeatFresh() && telemetry->ramPctValid() &&
+                                         telemetry->taskMaxValid() && telemetry->sdStatusValid() &&
+                                         telemetry->prearmMaskValid(),
+                                     TestTimeout::mediumMs());
+
+            QVERIFY(textOf(QStringLiteral("vegaSummary_boardIdValue")).contains(QStringLiteral("Not provided")));
+            QVERIFY(textOf(QStringLiteral("vegaSummary_mavIdsValue")).contains(QStringLiteral("Sys")));
+            QVERIFY(textOf(QStringLiteral("vegaSummary_ramValue")).contains(QStringLiteral("61.5%")));
+            QVERIFY(textOf(QStringLiteral("vegaSummary_taskMaxValue")).contains(QStringLiteral("420")));
+            QVERIFY(textOf(QStringLiteral("vegaSummary_sdStatusValue")).contains(QStringLiteral("Ready")));
+            QVERIFY(textOf(QStringLiteral("vegaSummary_spiSdErrValue")) == QStringLiteral("1"));
+            QVERIFY(textOf(QStringLiteral("vegaSummary_storSeqValue")).contains(QStringLiteral("seq 7")));
+            QVERIFY(textOf(QStringLiteral("vegaSummary_rxErrValue")) == QStringLiteral("4"));
+            QVERIFY(textOf(QStringLiteral("vegaSummary_rxOvfValue")) == QStringLiteral("1"));
+            QVERIFY(textOf(QStringLiteral("vegaSummary_txDropsValue")).contains(QStringLiteral("2")));
+            QVERIFY(textOf(QStringLiteral("vegaSummary_readinessValue")) == QStringLiteral("Not ready"));
+
+            // 2. Responsive layout verification (and optional screenshot capture) at 1366x768, 1600x900, 1920x1080
+            const QString captureDir = qEnvironmentVariable("QGC_VEGA_SUMMARY_CAPTURE_DIR");
+            if (!captureDir.isEmpty()) {
+                QVERIFY(QDir().mkpath(captureDir));
+            }
+            for (const QSize size : {QSize(1366, 768), QSize(1600, 900), QSize(1920, 1080)}) {
+                _window->resize(size);
+                QTRY_COMPARE_WITH_TIMEOUT(_window->size(), size, TestTimeout::mediumMs());
+                QQuickItem* const page = findVisibleItem(_rootItem, QStringLiteral("vegaSummary_root"), 3000);
+                QVERIFY(page && page->width() > 0 && page->height() > 0);
+                if (!captureDir.isEmpty()) {
+                    QSignalSpy rendered(_window, &QQuickWindow::frameSwapped);
+                    _window->update();
+                    QVERIFY(rendered.wait(TestTimeout::mediumMs()));
+                    const QImage image = _window->grabWindow();
+                    QVERIFY(!image.isNull());
+                    const QString file = QStringLiteral("%1/summary-%2x%3.png")
+                                             .arg(captureDir)
+                                             .arg(size.width())
+                                             .arg(size.height());
+                    QVERIFY2(image.save(file), qPrintable(file));
+                }
+            }
+
+            // 3. Stale HEARTBEAT drops readiness to "Telemetry unavailable" and blocks mode/arm
+            telemetry->setStaleTimeoutMs(180);
+            QTRY_VERIFY_WITH_TIMEOUT(([&]() {
+                                         sendSysStatus(2, 1);
+                                         telemetry->evaluateStaleness();
+                                         return !telemetry->heartbeatFresh();
+                                     })(),
+                                     1500);
+            QVERIFY(textOf(QStringLiteral("vegaSummary_readinessValue")) == QStringLiteral("Telemetry unavailable"));
+            QVERIFY(textOf(QStringLiteral("vegaSummary_heartbeatValue")).contains(QStringLiteral("HB stale")));
+            QVERIFY(verifyEnabled(QStringLiteral("vegaSummary_armButton"), false,
+                                  QStringLiteral("Summary Arm on stale HB")));
+            QVERIFY(verifyEnabled(QStringLiteral("vegaSummary_modeCombo"), false,
+                                  QStringLiteral("Summary Mode on stale HB")));
+
+            // 4. Fresh HEARTBEAT restores heartbeat row
+            sendHeartbeat();
+            QTRY_VERIFY_WITH_TIMEOUT(telemetry->heartbeatFresh(), TestTimeout::mediumMs());
+            QVERIFY(textOf(QStringLiteral("vegaSummary_heartbeatValue")).contains(QStringLiteral("HB fresh")));
+
+            // 5. Full telemetry expiration surfaces "Unavailable" instead of stale zeroes
+            QTRY_VERIFY_WITH_TIMEOUT(([&]() {
+                                         telemetry->evaluateStaleness();
+                                         return telemetry->telemetryStale();
+                                     })(),
+                                     1500);
+            QVERIFY(textOf(QStringLiteral("vegaSummary_sdStatusValue")) == QStringLiteral("Unavailable"));
+            QVERIFY(textOf(QStringLiteral("vegaSummary_rxErrValue")) == QStringLiteral("Unavailable"));
+            QVERIFY(textOf(QStringLiteral("vegaSummary_rxOvfValue")) == QStringLiteral("Unavailable"));
+            QVERIFY(textOf(QStringLiteral("vegaSummary_txDropsValue")) == QStringLiteral("Unavailable"));
         });
 }
 

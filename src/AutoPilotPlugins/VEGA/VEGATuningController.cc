@@ -107,7 +107,7 @@ QString VEGATuningController::lastUndoDescription() const
         return tr("Nothing to undo");
     }
     const UndoItem& top = _undoStack.last();
-    return tr("%1: %2 → %3").arg(top.name).arg(top.appliedValue).arg(top.previousValue);
+    return tr("%1: %2 to %3").arg(top.name).arg(top.appliedValue).arg(top.previousValue);
 }
 
 void VEGATuningController::setActiveAxis(int axis)

@@ -66,12 +66,12 @@ VEGAPageShell {
             return VEGATheme.muted
         }
         if (root.telemetry.telemetryStale || (root.telemetry.sysHealthValid && root.telemetry.sysHealthCode >= 2)) {
-            return VEGATheme.errorText
+            return VEGATheme.statusFault
         }
         if (root._prearmBlocked || (root.telemetry.sysHealthValid && root.telemetry.sysHealthCode === 1)) {
-            return VEGATheme.warningText
+            return VEGATheme.statusWarning
         }
-        return VEGATheme.textPrimary
+        return VEGATheme.statusHealthy
     }
     readonly property bool _twoColSummary: root.width >= VEGATheme.twoColBreakpoint
     readonly property bool _twoColHardware: root.width >= VEGATheme.subgridBreakpoint
@@ -164,6 +164,12 @@ VEGAPageShell {
 
     VEGAPhaseNoticeBanner {
         Layout.fillWidth: true
+        severity: (root._controller && !root._controller.calVolatile &&
+                   !root._controller.hasRebootRequired &&
+                   !(root._hasTelemetry && root.telemetry.prearmRebootRequired) &&
+                   !root._controller.storageFallbackActive)
+                      ? "healthy"
+                      : "warning"
         title: (root._controller && !root._controller.calVolatile)
                    ? ((root._controller.hasRebootRequired || (root._hasTelemetry && root.telemetry.prearmRebootRequired))
                           ? qsTr("Flash persistence active · Reboot required")
@@ -208,6 +214,13 @@ VEGAPageShell {
                            ? qsTr("%1 · v%2").arg(root.capabilities.firmwareIdentityString).arg(root.capabilities.firmwareVersionString)
                            : qsTr("Unknown")
                 detail: root._hasCaps ? root.capabilities.autopilotTypeLabel : ""
+                showStatus: root._hasCaps
+                statusState: (root.activeVehicle && root.activeVehicle.vegaFirmware)
+                                 ? VEGACapabilityModel.Connected
+                                 : VEGACapabilityModel.NotYetVerified
+                statusLabel: (root.activeVehicle && root.activeVehicle.vegaFirmware)
+                                 ? qsTr("Compatible")
+                                 : qsTr("Unverified")
                 labelColumnWidth: root._summaryLabelWidth
                 showDivider: true
             }
@@ -444,11 +457,12 @@ VEGAPageShell {
                                 ? (root.telemetry.hostLossPercent >= 5.0 ? VEGATheme.warningText : VEGATheme.textPrimary)
                                 : VEGATheme.muted
                 detail: (root._hasTelemetry && root.telemetry.linkActive)
-                            ? qsTr("Host RX %1 pkts (%2 lost) · HB jitter %3 ms")
+                            ? qsTr("Host RX %1 pkts (%2 lost) · FW err %3 · HB jitter %4 ms")
                                   .arg(root.telemetry.hostRxCount)
                                   .arg(root.telemetry.hostLossCount)
+                                  .arg(root.telemetry.commErrors)
                                   .arg(root.telemetry.heartbeatJitterMs.toFixed(1))
-                            : qsTr("Awaiting active MAVLink link")
+                            : qsTr("Not connected — awaiting active MAVLink link")
                 labelColumnWidth: root._summaryLabelWidth
                 showDivider: false
             }
@@ -541,21 +555,52 @@ VEGAPageShell {
                                 Layout.fillWidth: true
                                 spacing: 2
 
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: VEGATheme.controlGap
+
+                                    QGCLabel {
+                                        Layout.fillWidth: true
+                                        text: qsTr("%1 (bit %2 · %3)")
+                                                  .arg(blockerRow.modelData.label)
+                                                  .arg(blockerRow.modelData.bit)
+                                                  .arg(blockerRow.modelData.key)
+                                        color: blockerRow.modelData.severity === "Critical"
+                                                   ? VEGATheme.statusFault
+                                                   : (blockerRow.modelData.severity === "Info"
+                                                          ? VEGATheme.statusInfo
+                                                          : VEGATheme.statusWarning)
+                                        font.bold: true
+                                        wrapMode: Text.WordWrap
+                                    }
+
+                                    VEGAStatusText {
+                                        labelOverride: blockerRow.modelData.severity
+                                                           ? qsTr("%1 · %2").arg(blockerRow.modelData.severity).arg(blockerRow.modelData.fixCategory)
+                                                           : qsTr("Warning")
+                                        colorOverride: blockerRow.modelData.severity === "Critical"
+                                                           ? VEGATheme.statusFault
+                                                           : (blockerRow.modelData.severity === "Info"
+                                                                  ? VEGATheme.statusInfo
+                                                                  : VEGATheme.statusWarning)
+                                    }
+                                }
+
                                 QGCLabel {
                                     Layout.fillWidth: true
-                                    text: qsTr("%1 (bit %2 · %3)")
-                                              .arg(blockerRow.modelData.label)
-                                              .arg(blockerRow.modelData.bit)
-                                              .arg(blockerRow.modelData.key)
-                                    color: VEGATheme.warningText
-                                    font.bold: true
+                                    text: blockerRow.modelData.subsystem
+                                              ? qsTr("%1 — %2").arg(blockerRow.modelData.subsystem).arg(blockerRow.modelData.why)
+                                              : blockerRow.modelData.detail
+                                    color: VEGATheme.textSecondary
+                                    font.pointSize: ScreenTools.smallFontPointSize
                                     wrapMode: Text.WordWrap
                                 }
 
                                 QGCLabel {
                                     Layout.fillWidth: true
-                                    text: blockerRow.modelData.detail
-                                    color: VEGATheme.textSecondary
+                                    visible: blockerRow.modelData.action !== undefined && blockerRow.modelData.action !== ""
+                                    text: qsTr("Action: %1").arg(blockerRow.modelData.action)
+                                    color: VEGATheme.muted
                                     font.pointSize: ScreenTools.smallFontPointSize
                                     wrapMode: Text.WordWrap
                                 }

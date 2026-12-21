@@ -68,6 +68,7 @@ VEGAPageShell {
     VEGAPhaseNoticeBanner {
         objectName: "vegaTuning_statusBanner"
         Layout.fillWidth: true
+        severity: root._pidSupported ? "healthy" : "warning"
         title: root._pidSupported
                    ? qsTr("Closed-loop PID Tuning Active (PID_SUPPORTED = 1)")
                    : qsTr("PID Tuning Unavailable (PID_SUPPORTED = 0)")

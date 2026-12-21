@@ -87,6 +87,17 @@ VEGAPageShell {
         description: qsTr("Quad mixer geometry, PWM outputs, safety-interlocked bench motor test, and ESC configuration.")
     }
 
+    VEGAPhaseNoticeBanner {
+        objectName: "vegaMotors_capabilityBanner"
+        Layout.fillWidth: true
+        visible: !root._motorCtrl || !root._motorCtrl.pwmOperational || !root._motorCtrl.motorEnable
+        severity: "warning"
+        title: qsTr("Motor Output Path Currently Locked / Non-Operational")
+        message: qsTr("PWM_OPERATIONAL = %1 · MOTOR_ENABLE = %2. Bench motor testing stays disabled until the firmware exposes an operational PWM timer path (PWM_OPERATIONAL = 1) and MOTOR_ENABLE is explicitly set to 1 with propellers removed.")
+                     .arg((root._motorCtrl && root._motorCtrl.pwmOperational) ? 1 : 0)
+                     .arg((root._motorCtrl && root._motorCtrl.motorEnable) ? 1 : 0)
+    }
+
     // Critical prop-removal warning banner
     Rectangle {
         objectName: "vegaMotors_propBanner"
@@ -385,7 +396,7 @@ VEGAPageShell {
 
                 QGCButton {
                     objectName: "vegaMotors_sequenceTest"
-                    text: qsTr("Sequence M1→M4")
+                    text: qsTr("Sequence M1-M4")
                     enabled: root._canTest
                     onClicked: {
                         if (root._motorCtrl) {

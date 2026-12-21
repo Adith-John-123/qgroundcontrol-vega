@@ -62,17 +62,19 @@ VEGAPageShell {
     VEGAPhaseNoticeBanner {
         objectName: "vegaFrame_ramBanner"
         Layout.fillWidth: true
+        severity: "info"
         title: (root._controller && !root._controller.calVolatile)
                    ? qsTr("Flash persistence · Boot-only geometry & orientation")
                    : qsTr("RAM-only frame configuration")
         message: (root._controller && !root._controller.calVolatile)
-                     ? qsTr("VEGA ARIES accepts Quad (1) with Plus (0) or X (1) and 12 orthogonal BRD_ROT orientations. Changes stage in RAM; Save to Flash and reboot to activate on startup.")
-                     : qsTr("VEGA ARIES accepts Quad (1) with Plus (0) or X (1). Settings reset on reboot. ESC output is off until MOTOR_ENABLE is set to 1 on the Motors page.")
+                     ? qsTr("VEGA ARIES accepts Quad (1) with Plus (0) or X (1) and 12 orthogonal BRD_ROT orientations. Changes stage in RAM; Save to Flash and reboot to activate on startup. Selecting a frame configures geometry only and does not enable motor outputs.")
+                     : qsTr("VEGA ARIES accepts Quad (1) with Plus (0) or X (1). Settings reset on reboot. Selecting a frame does not create an active motor output path while MOTOR_ENABLE = 0 or PWM_OPERATIONAL = 0.")
     }
 
     VEGAPhaseNoticeBanner {
         objectName: "vegaFrame_rebootBanner"
         Layout.fillWidth: true
+        severity: "warning"
         visible: root._rebootRequired
         title: qsTr("Reboot Required — Arming Blocked (PREARM 0x1000)")
         message: qsTr("FRAME_TYPE, FRAME_CLASS, or BRD_ROT differs from the booted configuration. Save to Flash and power-cycle the vehicle to apply the new geometry or IMU orientation.")
@@ -239,7 +241,7 @@ VEGAPageShell {
                         (root._frameTypeEntry.writeState === VEGAParameterController.WriteState.WriteRejected ||
                          root._frameTypeEntry.writeState === VEGAParameterController.WriteState.WriteTimedOut ||
                          root._frameTypeEntry.writeState === VEGAParameterController.WriteState.ConnectionLost))
-                           ? VEGATheme.accent
+                           ? VEGATheme.statusFault
                            : VEGATheme.textPrimary
                 font.pointSize: ScreenTools.defaultFontPointSize
                 wrapMode: Text.WordWrap
@@ -455,20 +457,21 @@ VEGAPageShell {
                             ctx.fillStyle = accentCol
                             ctx.font = "bold 9px sans-serif"
                             ctx.textAlign = "center"
-                            ctx.fillText("NOSE ↑", cx, 12)
+                            ctx.fillText("NOSE", cx, 12)
 
+                            // Matches firmware flight/vehicle_control.c mix_quad() and VEGAMotorsPage.qml
                             const motors = (frameType === 0)
                                 ? [
-                                    {x: cx + arm, y: cy,       label: "M1 CCW", pin: "PWM0 J2-5", cw: false},
-                                    {x: cx - arm, y: cy,       label: "M2 CCW", pin: "PWM1 J2-3", cw: false},
-                                    {x: cx,       y: cy - arm, label: "M3 CW",  pin: "PWM2 J2-1", cw: true},
-                                    {x: cx,       y: cy + arm, label: "M4 CW",  pin: "PWM3 J1-10", cw: true}
+                                    {x: cx,       y: cy - arm, label: "M1 CCW", pin: "PWM0 J2-5", cw: false},
+                                    {x: cx + arm, y: cy,       label: "M2 CW",  pin: "PWM1 J2-3", cw: true},
+                                    {x: cx,       y: cy + arm, label: "M3 CCW", pin: "PWM2 J2-1", cw: false},
+                                    {x: cx - arm, y: cy,       label: "M4 CW",  pin: "PWM3 J1-10", cw: true}
                                   ]
                                 : [
-                                    {x: cx + arm * 0.85, y: cy - arm * 0.85, label: "M1 CCW", pin: "PWM0 J2-5", cw: false},
-                                    {x: cx - arm * 0.85, y: cy + arm * 0.85, label: "M2 CCW", pin: "PWM1 J2-3", cw: false},
-                                    {x: cx - arm * 0.85, y: cy - arm * 0.85, label: "M3 CW",  pin: "PWM2 J2-1", cw: true},
-                                    {x: cx + arm * 0.85, y: cy + arm * 0.85, label: "M4 CW",  pin: "PWM3 J1-10", cw: true}
+                                    {x: cx + arm * 0.85, y: cy - arm * 0.85, label: "M1 CW",  pin: "PWM0 J2-5", cw: true},
+                                    {x: cx + arm * 0.85, y: cy + arm * 0.85, label: "M2 CCW", pin: "PWM1 J2-3", cw: false},
+                                    {x: cx - arm * 0.85, y: cy + arm * 0.85, label: "M3 CW",  pin: "PWM2 J2-1", cw: true},
+                                    {x: cx - arm * 0.85, y: cy - arm * 0.85, label: "M4 CCW", pin: "PWM3 J1-10", cw: false}
                                   ]
 
                             ctx.strokeStyle = lineCol
@@ -576,14 +579,14 @@ VEGAPageShell {
 
             VEGAKeyValueRow {
                 label: qsTr("Quad X (1)")
-                value: qsTr("M1 FR CCW (PWM0 J2-5) · M2 RL CCW (PWM1 J2-3) · M3 FL CW (PWM2 J2-1) · M4 RR CW (PWM3 J1-10)")
+                value: qsTr("M1 FR CW (PWM0 J2-5) · M2 RR CCW (PWM1 J2-3) · M3 RL CW (PWM2 J2-1) · M4 FL CCW (PWM3 J1-10)")
                 labelColumnWidth: Math.round(ScreenTools.defaultFontPixelWidth * 14)
                 showDivider: true
             }
 
             VEGAKeyValueRow {
                 label: qsTr("Quad Plus (0)")
-                value: qsTr("M1 Right CCW (PWM0 J2-5) · M2 Left CCW (PWM1 J2-3) · M3 Front CW (PWM2 J2-1) · M4 Rear CW (PWM3 J1-10)")
+                value: qsTr("M1 Front CCW (PWM0 J2-5) · M2 Right CW (PWM1 J2-3) · M3 Rear CCW (PWM2 J2-1) · M4 Left CW (PWM3 J1-10)")
                 labelColumnWidth: Math.round(ScreenTools.defaultFontPixelWidth * 14)
                 showDivider: true
             }

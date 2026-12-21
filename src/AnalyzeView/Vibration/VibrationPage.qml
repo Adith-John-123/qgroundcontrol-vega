@@ -14,13 +14,13 @@ AnalyzePage {
     allowPopout:        true
 
     property var    _activeVehicle: QGroundControl.multiVehicleManager.activeVehicle ? QGroundControl.multiVehicleManager.activeVehicle : QGroundControl.multiVehicleManager.offlineEditingVehicle
-    property bool   _available:     !isNaN(_activeVehicle.vibration.xAxis.rawValue)
+    property real   _xValue:        _activeVehicle ? _activeVehicle.vibration.xAxis.rawValue : NaN
+    property real   _yValue:        _activeVehicle ? _activeVehicle.vibration.yAxis.rawValue : NaN
+    property real   _zValue:        _activeVehicle ? _activeVehicle.vibration.zAxis.rawValue : NaN
+    property bool   _available:     _activeVehicle !== null && isFinite(_xValue) && isFinite(_yValue) && isFinite(_zValue)
     property real   _margins:       ScreenTools.defaultFontPixelWidth / 2
     property real   _barWidth:      ScreenTools.defaultFontPixelWidth * 7
     property real   _barHeight:     ScreenTools.defaultFontPixelHeight * 10
-    property real   _xValue:        _activeVehicle.vibration.xAxis.rawValue
-    property real   _yValue:        _activeVehicle.vibration.yAxis.rawValue
-    property real   _zValue:        _activeVehicle.vibration.zAxis.rawValue
 
     readonly property real _barMinimum:     0.0
     readonly property real _barMaximum:     90.0
@@ -53,7 +53,7 @@ AnalyzePage {
                         Rectangle {
                             anchors.bottom: parent.bottom
                             width:          parent.width
-                            height:         parent.height * (Math.min(_barMaximum, _xValue) / (_barMaximum - _barMinimum))
+                            height:         isFinite(_xValue) ? parent.height * (Math.max(0, Math.min(_barMaximum, _xValue) - _barMinimum) / (_barMaximum - _barMinimum)) : 0
                             color:          qgcPal.textPrimary
                         }
 
@@ -82,7 +82,7 @@ AnalyzePage {
 
                     QGCLabel {
                         Layout.alignment:   Qt.AlignHCenter
-                        text:               qsTr("X (%1)").arg(_xValue.toFixed(0))
+                        text:               qsTr("X (%1)").arg(isFinite(_xValue) ? _xValue.toFixed(1) : qsTr("--"))
                     }
                 }
 
@@ -98,7 +98,7 @@ AnalyzePage {
                         Rectangle {
                             anchors.bottom: parent.bottom
                             width:          parent.width
-                            height:         parent.height * (Math.min(_barMaximum, _yValue) / (_barMaximum - _barMinimum))
+                            height:         isFinite(_yValue) ? parent.height * (Math.max(0, Math.min(_barMaximum, _yValue) - _barMinimum) / (_barMaximum - _barMinimum)) : 0
                             color:          qgcPal.textPrimary
                         }
 
@@ -127,7 +127,7 @@ AnalyzePage {
 
                     QGCLabel {
                         Layout.alignment:   Qt.AlignHCenter
-                        text:               qsTr("Y (%1)").arg(_yValue.toFixed(0))
+                        text:               qsTr("Y (%1)").arg(isFinite(_yValue) ? _yValue.toFixed(1) : qsTr("--"))
                     }
                 }
 
@@ -143,7 +143,7 @@ AnalyzePage {
                         Rectangle {
                             anchors.bottom: parent.bottom
                             width:          parent.width
-                            height:         parent.height * (Math.min(_barMaximum, _zValue) / (_barMaximum - _barMinimum))
+                            height:         isFinite(_zValue) ? parent.height * (Math.max(0, Math.min(_barMaximum, _zValue) - _barMinimum) / (_barMaximum - _barMinimum)) : 0
                             color:          qgcPal.textPrimary
                         }
 
@@ -172,7 +172,7 @@ AnalyzePage {
 
                     QGCLabel {
                         Layout.alignment:   Qt.AlignHCenter
-                        text:               qsTr("Z (%1)").arg(_zValue.toFixed(0))
+                        text:               qsTr("Z (%1)").arg(isFinite(_zValue) ? _zValue.toFixed(1) : qsTr("--"))
                     }
                 }
             }
@@ -186,15 +186,15 @@ AnalyzePage {
                 }
 
                 QGCLabel {
-                    text: qsTr("Accel 1: %1").arg(_activeVehicle.vibration.clipCount1.rawValue)
+                    text: qsTr("Accel 1: %1").arg(_activeVehicle ? _activeVehicle.vibration.clipCount1.rawValue : 0)
                 }
 
                 QGCLabel {
-                    text: qsTr("Accel 2: %1").arg(_activeVehicle.vibration.clipCount2.rawValue)
+                    text: qsTr("Accel 2: %1").arg(_activeVehicle ? _activeVehicle.vibration.clipCount2.rawValue : 0)
                 }
 
                 QGCLabel {
-                    text: qsTr("Accel 3: %1").arg(_activeVehicle.vibration.clipCount3.rawValue)
+                    text: qsTr("Accel 3: %1").arg(_activeVehicle ? _activeVehicle.vibration.clipCount3.rawValue : 0)
                 }
             }
 

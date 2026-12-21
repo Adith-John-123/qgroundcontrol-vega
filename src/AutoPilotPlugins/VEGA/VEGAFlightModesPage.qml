@@ -94,6 +94,7 @@ VEGAPageShell {
 
     VEGAPhaseNoticeBanner {
         Layout.fillWidth: true
+        severity: "warning"
         title: qsTr("Mode Switching & Heading Caveat (MAG_SUPPORTED = 0)")
         message: qsTr("Firmware validates barometer (Alt Hold/Land) and GNSS 3D Fix (Loiter/RTL/Takeoff/Guided/Auto) before switching. Because MAG_SUPPORTED = 0, yaw relies on gyro/GPS course rather than a magnetometer.")
     }
@@ -126,6 +127,25 @@ VEGAPageShell {
             detail: root._hasCaps ? root.capabilities.flightModesDetail : ""
             showStatus: true
             statusState: root._hasCaps ? root.capabilities.flightModesState : VEGACapabilityModel.Unknown
+            showDivider: true
+        }
+
+        VEGAKeyValueRow {
+            label: qsTr("Last command acknowledgement")
+            value: {
+                if (!root._hasTelemetry || !root.telemetry.commandHistory || root.telemetry.commandHistory.length === 0) {
+                    return qsTr("No mode command sent in this session")
+                }
+                for (let i = 0; i < root.telemetry.commandHistory.length; ++i) {
+                    const item = root.telemetry.commandHistory[i]
+                    if (item.commandId === 176) {
+                        return qsTr("%1 · %2").arg(item.result).arg(item.detail)
+                    }
+                }
+                return qsTr("No DO_SET_MODE (176) ACK yet")
+            }
+            valueColor: VEGATheme.textSecondary
+            detail: qsTr("MAV_CMD_DO_SET_MODE (176) responses from firmware")
             showDivider: true
         }
 

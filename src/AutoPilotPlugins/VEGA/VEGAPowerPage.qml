@@ -68,6 +68,7 @@ VEGAPageShell {
     VEGAPhaseNoticeBanner {
         objectName: "vegaPower_unsupportedNote"
         Layout.fillWidth: true
+        severity: "warning"
         title: qsTr("Voltage-Only Hardware — Current & SoC Unsupported")
         message: qsTr("VEGA ARIES v3.0 uses an onboard 12-bit ADC divider (batt_mv = adc_raw * BATT_ADC_FS_MV / 4095) with no current shunt/INA219. Current (current_battery = -1) and SoC (battery_remaining = 255) remain explicitly unsupported.")
     }
@@ -86,7 +87,23 @@ VEGAPageShell {
                         : (root._hasCaps ? root.capabilities.batteryDetail : qsTr("Awaiting SYS_STATUS battery telemetry"))
             valueObjectName: "vegaPower_voltageValue"
             value: root._liveVoltageV > 0 ? qsTr("%1 V").arg(root._liveVoltageV.toFixed(2)) : qsTr("Unavailable")
-            valueColor: root._liveVoltageV > 0 ? VEGATheme.textPrimary : VEGATheme.muted
+            valueColor: {
+                if (root._liveVoltageV <= 0) {
+                    return VEGATheme.statusNeutral
+                }
+                if (root._hasTelemetry) {
+                    if (root.telemetry.powerHealthState === 3) {
+                        return VEGATheme.statusFault
+                    }
+                    if (root.telemetry.powerHealthState === 2) {
+                        return VEGATheme.statusWarning
+                    }
+                    if (root.telemetry.powerHealthState === 1) {
+                        return VEGATheme.statusHealthy
+                    }
+                }
+                return VEGATheme.textPrimary
+            }
             showDivider: true
         }
 

@@ -2348,3 +2348,91 @@ void VEGAPluginTest::_testVegaPhase4MotorsArmingTuningLogsAndFlasher()
     QCOMPARE(cmdSpy.last().at(3).toInt(), static_cast<int>(MAV_RESULT_ACCEPTED));
     QCOMPARE(_mockLink->lastVegaRebootMode(), 3);
 }
+
+void VEGAPluginTest::_testFlightOpsSentinelAndFreshnessGuards()
+{
+    _connectMockLink(MAV_AUTOPILOT_GENERIC, MockConfiguration::FailNone, MockConfiguration::OptionVegaAries);
+    QVERIFY(_vehicle);
+    QVERIFY(waitForParametersReady());
+
+    auto* const autoPilot = qobject_cast<VEGAAutoPilotPlugin*>(_vehicle->autopilotPlugin());
+    QVERIFY(autoPilot != nullptr);
+    VEGATelemetryModel* const telemetry = autoPilot->telemetry();
+    QVERIFY(telemetry != nullptr);
+
+    // Pause MockLink's periodic telemetry timer so injected sentinel/freshness frames are deterministic.
+    _mockLink->setVegaTelemetrySuspended(true);
+
+    const uint8_t sysId = static_cast<uint8_t>(_vehicle->id());
+    const uint8_t compId = static_cast<uint8_t>(_vehicle->defaultComponentId());
+    mavlink_message_t msg{};
+
+    // 1. GPS_RAW_INT with INT32_MAX sentinels must NOT expose 214.74836° / 2147483 m MSL as valid
+    mavlink_gps_raw_int_t gpsSentinel{};
+    gpsSentinel.fix_type = GPS_FIX_TYPE_3D_FIX;
+    gpsSentinel.lat = std::numeric_limits<int32_t>::max();
+    gpsSentinel.lon = std::numeric_limits<int32_t>::max();
+    gpsSentinel.alt = std::numeric_limits<int32_t>::max();
+    gpsSentinel.eph = UINT16_MAX;
+    gpsSentinel.vel = UINT16_MAX;
+    gpsSentinel.cog = UINT16_MAX;
+    gpsSentinel.satellites_visible = 8;
+    mavlink_msg_gps_raw_int_encode(sysId, compId, &msg, &gpsSentinel);
+    emit _vehicle->mavlinkMessageReceived(msg);
+    QVERIFY(telemetry->gnssTelemetryValid());
+    QVERIFY(telemetry->gnssFixValid());
+    QVERIFY(std::isnan(telemetry->gnssLat()));
+    QVERIFY(std::isnan(telemetry->gnssLon()));
+    QVERIFY(!telemetry->absAltValid());
+    QVERIFY(!telemetry->groundSpeedValid());
+
+    // 2. GLOBAL_POSITION_INT with INT32_MAX sentinels must NOT mark relative/MSL altitude valid
+    mavlink_global_position_int_t posSentinel{};
+    posSentinel.relative_alt = std::numeric_limits<int32_t>::max();
+    posSentinel.alt = std::numeric_limits<int32_t>::max();
+    mavlink_msg_global_position_int_encode(sysId, compId, &msg, &posSentinel);
+    emit _vehicle->mavlinkMessageReceived(msg);
+    QVERIFY(!telemetry->relativeAltValid());
+    QVERIFY(!telemetry->absAltValid());
+
+    // 3. Valid ATTITUDE sets attitudeValid=true; NaN angle clears attitudeValid=false
+    mavlink_attitude_t att{};
+    att.roll = 0.1f;
+    att.pitch = -0.05f;
+    att.yaw = 0.2f;
+    mavlink_msg_attitude_encode(sysId, compId, &msg, &att);
+    emit _vehicle->mavlinkMessageReceived(msg);
+    QVERIFY(telemetry->attitudeValid());
+
+    att.roll = std::numeric_limits<float>::quiet_NaN();
+    mavlink_msg_attitude_encode(sysId, compId, &msg, &att);
+    emit _vehicle->mavlinkMessageReceived(msg);
+    QVERIFY(!telemetry->attitudeValid());
+
+    // 4. heartbeatFresh expires even while non-HEARTBEAT telemetry keeps streaming
+    telemetry->setStaleTimeoutMs(180);
+    mavlink_heartbeat_t hb{};
+    hb.type = MAV_TYPE_QUADROTOR;
+    hb.autopilot = MAV_AUTOPILOT_GENERIC;
+    hb.base_mode = MAV_MODE_FLAG_CUSTOM_MODE_ENABLED;
+    hb.system_status = MAV_STATE_STANDBY;
+    mavlink_msg_heartbeat_encode(sysId, compId, &msg, &hb);
+    emit _vehicle->mavlinkMessageReceived(msg);
+    QVERIFY(telemetry->heartbeatFresh());
+
+    QElapsedTimer waitTimer;
+    waitTimer.start();
+    mavlink_sys_status_t sys{};
+    sys.voltage_battery = UINT16_MAX;
+    sys.current_battery = -1;
+    sys.battery_remaining = -1;
+    mavlink_msg_sys_status_encode(sysId, compId, &msg, &sys);
+    QTRY_VERIFY_WITH_TIMEOUT(([&]() {
+                                 emit _vehicle->mavlinkMessageReceived(msg);
+                                 telemetry->evaluateStaleness();
+                                 return !telemetry->heartbeatFresh();
+                             })(),
+                             1500);
+    QVERIFY(!telemetry->telemetryStale());
+    QVERIFY(!telemetry->heartbeatFresh());
+}

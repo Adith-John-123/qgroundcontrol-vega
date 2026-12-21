@@ -52,8 +52,9 @@ VEGAPageShell {
 
     VEGAPhaseNoticeBanner {
         Layout.fillWidth: true
-        title: qsTr("Failsafe & Geofence Evaluation Active (Motors Bench-Locked)")
-        message: qsTr("Firmware evaluates RC loss (FS_RC_MS), GCS heartbeat loss (FS_GCS_MS), battery thresholds (BATT_FS_*), and cylindrical geofence limits (FENCE_*). Arming and ESC PWM outputs remain locked off until Phase 4 (MOTOR_ENABLE = 0).")
+        severity: "info"
+        title: qsTr("Failsafe & Geofence Evaluation Active (Motor Output Gated)")
+        message: qsTr("Firmware evaluates RC loss (FS_RC_MS), GCS heartbeat loss (FS_GCS_MS), battery thresholds (BATT_FS_*), and cylindrical geofence limits (FENCE_*). Arming and ESC PWM outputs remain blocked unless MOTOR_ENABLE = 1, FLIGHT_UNLOCK = 1, and PREARM_MSK = 0x0000.")
     }
 
     VEGACard {
@@ -87,16 +88,50 @@ VEGAPageShell {
                     Layout.fillWidth: true
                     spacing: 2
 
-                    QGCLabel {
+                    RowLayout {
                         Layout.fillWidth: true
-                        text: blockerRow.modelData.label
-                        color: VEGATheme.textPrimary
-                        font.bold: true
+                        spacing: VEGATheme.controlGap
+
+                        QGCLabel {
+                            Layout.fillWidth: true
+                            text: qsTr("%1 (bit %2 · %3)")
+                                      .arg(blockerRow.modelData.label)
+                                      .arg(blockerRow.modelData.bit)
+                                      .arg(blockerRow.modelData.key)
+                            color: blockerRow.modelData.severity === "Critical"
+                                       ? VEGATheme.statusFault
+                                       : (blockerRow.modelData.severity === "Info"
+                                              ? VEGATheme.statusInfo
+                                              : VEGATheme.statusWarning)
+                            font.bold: true
+                        }
+
+                        VEGAStatusText {
+                            labelOverride: blockerRow.modelData.severity
+                                               ? qsTr("%1 · %2").arg(blockerRow.modelData.severity).arg(blockerRow.modelData.fixCategory)
+                                               : qsTr("Warning")
+                            colorOverride: blockerRow.modelData.severity === "Critical"
+                                               ? VEGATheme.statusFault
+                                               : (blockerRow.modelData.severity === "Info"
+                                                      ? VEGATheme.statusInfo
+                                                      : VEGATheme.statusWarning)
+                        }
                     }
 
                     QGCLabel {
                         Layout.fillWidth: true
-                        text: blockerRow.modelData.detail
+                        text: blockerRow.modelData.subsystem
+                                  ? qsTr("Subsystem: %1 — %2").arg(blockerRow.modelData.subsystem).arg(blockerRow.modelData.why)
+                                  : blockerRow.modelData.detail
+                        color: VEGATheme.textSecondary
+                        font.pointSize: ScreenTools.smallFontPointSize
+                        wrapMode: Text.WordWrap
+                    }
+
+                    QGCLabel {
+                        Layout.fillWidth: true
+                        visible: blockerRow.modelData.action !== undefined && blockerRow.modelData.action !== ""
+                        text: qsTr("Resolution: %1").arg(blockerRow.modelData.action)
                         color: VEGATheme.muted
                         font.pointSize: ScreenTools.smallFontPointSize
                         wrapMode: Text.WordWrap
@@ -357,9 +392,11 @@ VEGAPageShell {
 
                         QGCLabel {
                             text: logEntry.modelData.severityLabel
-                            color: (logEntry.modelData.isCritical || logEntry.modelData.isWarning)
-                                       ? VEGATheme.accent
-                                       : VEGATheme.textSecondary
+                            color: logEntry.modelData.isCritical
+                                       ? VEGATheme.statusFault
+                                       : (logEntry.modelData.isWarning
+                                              ? VEGATheme.statusWarning
+                                              : VEGATheme.textSecondary)
                             font.pointSize: ScreenTools.smallFontPointSize
                             font.bold: true
                         }
@@ -387,8 +424,8 @@ VEGAPageShell {
 
     VEGACard {
         Layout.fillWidth: true
-        title: qsTr("Arming & Check Override Controls")
-        subtitle: qsTr("Bench firmware keeps MOTOR_ENABLE = 0 [RO] until Phase 4")
+        title: qsTr("Arming Interlock Verification")
+        subtitle: qsTr("MOTOR_ENABLE and FLIGHT_UNLOCK default to 0 (RAM-writable); firmware always enforces pre-arm checks")
 
         RowLayout {
             Layout.fillWidth: true
@@ -397,13 +434,13 @@ VEGAPageShell {
             QGCTextField {
                 id: overrideField
                 objectName: "vegaSafety_overrideInput"
-                Layout.preferredWidth: ScreenTools.defaultFontPixelWidth * 20
-                placeholderText: qsTr("Type OVERRIDE to unlock action")
+                Layout.preferredWidth: ScreenTools.defaultFontPixelWidth * 22
+                placeholderText: qsTr("Type OVERRIDE to enable test")
             }
 
             QGCButton {
                 objectName: "vegaSafety_btnOverrideAck"
-                text: qsTr("Verify Safety Lock")
+                text: qsTr("Test Arm Request (Firmware-Gated)")
                 enabled: overrideField.text.trim() === "OVERRIDE"
                 onClicked: {
                     if (root.activeVehicle) {

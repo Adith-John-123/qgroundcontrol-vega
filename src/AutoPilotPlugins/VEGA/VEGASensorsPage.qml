@@ -107,7 +107,10 @@ VEGAPageShell {
     VEGAPhaseNoticeBanner {
         objectName: "vegaSensors_calibrationAvailabilityBanner"
         Layout.fillWidth: true
-        title: qsTr("Disarmed Calibration Workflow")
+        severity: root._imuCalReady ? "info" : "warning"
+        title: root._imuCalReady
+                   ? qsTr("Disarmed Calibration Workflow")
+                   : qsTr("Calibration Locked — Sensor Unavailable or Disarmed Required")
         message: (root._controller && !root._controller.calVolatile)
                      ? qsTr("Gyroscope (241 p1=1), 6-position Accelerometer (241 p5=1 + 42429), Level Horizon (241 p5=2), and Barometer (241 p3=1) write offsets to RAM. Click Save to Flash on Parameters/Summary to persist to U5 flash. Compass calibration remains unsupported (MAG_SUPPORTED = 0).")
                      : qsTr("Gyroscope, 6-position Accelerometer, Level Horizon, and Barometer calibration run while disarmed and motionless. U5 flash fallback is active, so RAM offsets reset on reboot until flash is available.")
@@ -234,7 +237,7 @@ VEGAPageShell {
             }
 
             VEGAKeyValueRow {
-                label: qsTr("3. Barometer (BMP180)")
+                label: qsTr("3. Barometer (DPS368)")
                 value: (root._hasTelemetry && root.telemetry.baroTelemetryValid)
                            ? qsTr("%1 hPa · %2 m")
                                  .arg(root.telemetry.absPressureHpa.toFixed(1))
@@ -350,7 +353,7 @@ VEGAPageShell {
                     QGCLabel {
                         anchors.centerIn: parent
                         text: accelStepTile.isDone
-                                  ? qsTr("%1 ✓").arg(accelStepTile.modelData)
+                                  ? qsTr("%1 (Done)").arg(accelStepTile.modelData)
                                   : accelStepTile.modelData
                         color: accelStepTile.isDone ? VEGATheme.badgePassFg : VEGATheme.textPrimary
                         font.pointSize: ScreenTools.smallFontPointSize
@@ -427,7 +430,7 @@ VEGAPageShell {
     VEGACard {
         Layout.fillWidth: true
         title: qsTr("Barometer Reference and Filters")
-        subtitle: qsTr("BARO_BASE_PA reference and BMP180 filter/health bounds")
+        subtitle: qsTr("BARO_BASE_PA reference and DPS368 filter/health bounds")
 
         Repeater {
             model: root._baroParams

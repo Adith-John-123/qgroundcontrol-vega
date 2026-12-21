@@ -3,12 +3,28 @@ import QtQuick.Layouts
 
 import QGroundControl.Controls
 
-/// Restrained information panel with a neutral surface and a subtle QGC blue rule.
+/// Restrained information panel with a semantic left accent rule.
+/// severity: "info" (blue, default), "warning" (amber), "error" (red), "healthy" (green).
 Rectangle {
     id: root
 
     property string title: ""
     property string message: ""
+    property string severity: "info"
+
+    readonly property color _accentColor: {
+        switch (root.severity) {
+        case "warning":
+            return VEGATheme.statusWarning
+        case "error":
+            return VEGATheme.statusFault
+        case "healthy":
+            return VEGATheme.statusHealthy
+        case "info":
+        default:
+            return VEGATheme.statusInfo
+        }
+    }
 
     implicitHeight: noticeColumn.implicitHeight + VEGATheme.cardPadding * 1.1
     color: VEGATheme.bgSecondary
@@ -20,8 +36,8 @@ Rectangle {
         anchors.left: parent.left
         anchors.top: parent.top
         anchors.bottom: parent.bottom
-        width: 2
-        color: VEGATheme.accent
+        width: 3
+        color: root._accentColor
     }
 
     ColumnLayout {

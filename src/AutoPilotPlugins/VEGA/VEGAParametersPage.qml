@@ -37,14 +37,14 @@ Item {
     function _writeStateColor(state) {
         switch (state) {
         case VEGAParameterController.WriteState.WriteConfirmed:
-            return VEGATheme.accent
+            return VEGATheme.statusHealthy
         case VEGAParameterController.WriteState.ModifiedLocally:
         case VEGAParameterController.WriteState.WritePending:
-            return VEGATheme.textPrimary
+            return VEGATheme.statusWarning
         case VEGAParameterController.WriteState.WriteRejected:
         case VEGAParameterController.WriteState.WriteTimedOut:
         case VEGAParameterController.WriteState.ConnectionLost:
-            return VEGATheme.accent
+            return VEGATheme.statusFault
         case VEGAParameterController.WriteState.Loaded:
         default:
             return VEGATheme.textSecondary
@@ -183,6 +183,10 @@ Item {
         VEGAPhaseNoticeBanner {
             objectName: "vegaParams_ramWarningBanner"
             Layout.fillWidth: true
+            severity: (root._flashActive && root._controller.flashDirtyCount === 0 &&
+                       root._controller.rebootRequiredCount === 0)
+                          ? "healthy"
+                          : "warning"
             title: root._flashActive
                        ? qsTr("A/B U5 Flash Storage Active (STOR_SEQ %1)").arg(root._controller.storSeq)
                        : qsTr("RAM-Only Parameter Storage (Volatile Fallback)")
@@ -1021,7 +1025,7 @@ Item {
 
                             QGCLabel {
                                 Layout.fillWidth: true
-                                text: qsTr("%1: %2 → %3")
+                                text: qsTr("%1: %2 to %3")
                                           .arg(diffRow.modelData.name)
                                           .arg(diffRow.modelData.currentDisplay)
                                           .arg(diffRow.modelData.targetDisplay)

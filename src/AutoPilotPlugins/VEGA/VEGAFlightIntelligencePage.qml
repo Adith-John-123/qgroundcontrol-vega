@@ -114,7 +114,7 @@ VEGAPageShell {
             objectName: "vegaIntel_altitudeRow"
             label: qsTr("Altitude Range (measured, change calculated)")
             value: (root.analytics && root.analytics.altitudeMeasured)
-                       ? qsTr("%1 m → %2 m (Δ %3 m)")
+                       ? qsTr("%1 m to %2 m (Δ %3 m)")
                              .arg(root.analytics.altitudeMinM.toFixed(2))
                              .arg(root.analytics.altitudeMaxM.toFixed(2))
                              .arg(root.analytics.altitudeDeltaM.toFixed(2))
@@ -325,9 +325,9 @@ VEGAPageShell {
         VEGAKeyValueRow {
             objectName: "vegaIntel_unavailableRow"
             label: qsTr("Explicitly Unavailable Measurements")
-            value: qsTr("Airspeed · Battery current · State of charge · Magnetometer · Onboard MicroSD logging · Calibration results")
+            value: qsTr("Airspeed · Battery current · State of charge · Magnetometer")
             valueColor: VEGATheme.muted
-            detail: qsTr("VFR_HUD is not emitted, SYS_STATUS sends current -1 / remaining 255, and VEGA Phase 1 exposes no magnetometer, MicroSD flight log stream, or calibration result message")
+            detail: qsTr("VFR_HUD is not emitted, SYS_STATUS sends current -1 / remaining 255, and VEGA exposes no magnetometer (MAG_SUPPORTED = 0). Onboard MicroSD VLOG logging is supported via #117–#122 when a FAT32 card is present.")
             showDivider: false
         }
     }

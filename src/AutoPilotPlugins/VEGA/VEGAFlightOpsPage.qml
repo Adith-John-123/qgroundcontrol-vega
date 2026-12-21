@@ -23,6 +23,7 @@ VEGAPageShell {
     readonly property bool _hasCaps: capabilities !== null
     readonly property bool _hasTelemetry: telemetry !== null
     readonly property bool _linkLive: _hasTelemetry && telemetry.linkActive && !telemetry.telemetryStale
+    readonly property bool _hbLive: _linkLive && telemetry.heartbeatFresh
     readonly property var _controller: root.parameterController
                                          ? root.parameterController
                                          : (root.activeVehicle && root.activeVehicle.autopilotPlugin
@@ -34,13 +35,25 @@ VEGAPageShell {
                                             root._unlockEntry.confirmedValue !== 0
     readonly property bool _motorEnabled: root._motorEnableEntry !== null && root._motorEnableEntry.presentOnVehicle &&
                                           root._motorEnableEntry.confirmedValue !== 0
-    readonly property bool _prearmClear: root._hasTelemetry && root.telemetry.prearmMaskValid &&
+    readonly property bool _prearmClear: root._hasTelemetry && root._linkLive && root.telemetry.prearmMaskValid &&
                                          root.telemetry.prearmMask === 0
-    readonly property bool _canNormalArm: root._linkLive && root.telemetry && !root.telemetry.armed &&
+    readonly property bool _canNormalArm: root._hbLive && root.telemetry && !root.telemetry.armed &&
                                           root._prearmClear && root._flightUnlocked && root._motorEnabled
-    readonly property bool _canForceArm: root._linkLive && root.telemetry && !root.telemetry.armed &&
+    readonly property bool _canForceArm: root._hbLive && root.telemetry && !root.telemetry.armed &&
                                          root._motorEnabled
-    readonly property bool _canAbort: root._linkLive && root._hasCaps && root.capabilities.flightTerminationSupported
+    readonly property bool _canAbort: root._hbLive && root._hasCaps && root.capabilities.flightTerminationSupported
+    readonly property bool _canLoiter: root._hbLive && root.telemetry.baroTelemetryValid &&
+                                       root.telemetry.relativeAltValid &&
+                                       root.telemetry.gnssFixValid && root.telemetry.gnssFixType >= 3
+    readonly property string _unavailableReason: {
+        if (!root._hasTelemetry || !root.telemetry.linkActive) {
+            return qsTr("Disconnected")
+        }
+        if (root.telemetry.telemetryStale) {
+            return qsTr("Telemetry stale")
+        }
+        return qsTr("Unavailable")
+    }
 
     function _statusSeverityColor(sevLabel) {
         if (sevLabel === "ERROR" || sevLabel === "CRITICAL" || sevLabel === "EMERGENCY") {
@@ -61,6 +74,7 @@ VEGAPageShell {
     VEGAPhaseNoticeBanner {
         objectName: "vegaFlightOps_safetyBanner"
         Layout.fillWidth: true
+        severity: root._canNormalArm ? "healthy" : "warning"
         title: root._canNormalArm
                    ? qsTr("Pre-arm checks passing — Flight Ops unlocked")
                    : qsTr("Flight Arming Safety Interlocks Active")
@@ -80,28 +94,43 @@ VEGAPageShell {
             objectName: "vegaFlightOps_modeArmedRow"
             label: qsTr("Flight Mode & Arm State")
             value: {
-                if (!root._linkLive) {
-                    return qsTr("Unavailable")
+                if (!root._hasTelemetry || !root.telemetry.linkActive) {
+                    return qsTr("Disconnected")
                 }
-                const mode = root.telemetry.flightModeLabel !== "" ? root.telemetry.flightModeLabel : qsTr("PreFlight")
+                if (root.telemetry.telemetryStale || !root.telemetry.heartbeatFresh) {
+                    return qsTr("Unavailable (HEARTBEAT stale)")
+                }
+                const mode = root.telemetry.flightModeLabel !== "" ? root.telemetry.flightModeLabel : qsTr("Unknown")
                 const armText = root.telemetry.armed ? qsTr("Armed") : qsTr("Disarmed")
                 return qsTr("%1 · %2").arg(mode).arg(armText)
             }
-            valueColor: (root._hasTelemetry && root.telemetry.armed) ? VEGATheme.accent : VEGATheme.textPrimary
-            detail: qsTr("Mode and arm state come from the last vehicle heartbeat.")
+            valueColor: !root._hbLive
+                            ? VEGATheme.statusNeutral
+                            : (root.telemetry.armed ? VEGATheme.statusWarning : VEGATheme.textPrimary)
+            detail: root._hbLive
+                        ? qsTr("HEARTBEAT #0 · base_mode=%1 · custom_mode=%2 · HB age %3 ms")
+                              .arg(root.telemetry.baseMode)
+                              .arg(root.telemetry.customMode)
+                              .arg(Math.max(0, root.telemetry.lastHeartbeatAgeMs))
+                        : qsTr("Requires fresh HEARTBEAT #0 from vehicle (no fabricated default shown).")
             showDivider: true
         }
 
         VEGAKeyValueRow {
             objectName: "vegaFlightOps_attitudeRow"
             label: qsTr("Attitude (Roll / Pitch / Yaw)")
-            value: (root._hasTelemetry && root.telemetry.attitudeValid)
+            value: (root._linkLive && root.telemetry.attitudeValid &&
+                    isFinite(root.telemetry.rollDeg) && isFinite(root.telemetry.pitchDeg) &&
+                    isFinite(root.telemetry.yawDeg))
                        ? qsTr("R %1° · P %2° · Y %3°")
                              .arg(root.telemetry.rollDeg.toFixed(1))
                              .arg(root.telemetry.pitchDeg.toFixed(1))
                              .arg(root.telemetry.yawDeg.toFixed(1))
-                       : qsTr("Unavailable")
-            detail: qsTr("6-DOF Mahony estimator (ATTITUDE)")
+                       : root._unavailableReason
+            valueColor: (root._linkLive && root.telemetry.attitudeValid)
+                            ? VEGATheme.textPrimary
+                            : VEGATheme.statusNeutral
+            detail: qsTr("ATTITUDE #30 (rad converted to deg via VehicleFactGroup; 6-DOF Mahony estimator)")
             showDivider: true
         }
 
@@ -109,18 +138,25 @@ VEGAPageShell {
             objectName: "vegaFlightOps_altitudeRow"
             label: qsTr("Relative / Absolute Altitude")
             value: {
-                if (!root._hasTelemetry) {
-                    return qsTr("Unavailable")
+                if (!root._linkLive) {
+                    return root._unavailableReason
                 }
-                const relStr = root.telemetry.relativeAltValid
-                                   ? qsTr("%1 m AGL").arg(root.telemetry.relativeAltM.toFixed(2))
-                                   : qsTr("AGL Unavailable")
-                const absStr = root.telemetry.absAltValid
+                let relStr = qsTr("AGL Unavailable")
+                if (root.telemetry.relativeAltValid && isFinite(root.telemetry.relativeAltM)) {
+                    relStr = qsTr("%1 m AGL").arg(root.telemetry.relativeAltM.toFixed(2))
+                } else if (root.telemetry.pressureAltitudeValid && isFinite(root.telemetry.pressureAltM)) {
+                    relStr = qsTr("%1 m Baro").arg(root.telemetry.pressureAltM.toFixed(2))
+                }
+                const absStr = (root.telemetry.absAltValid && isFinite(root.telemetry.absAltM))
                                    ? qsTr("%1 m MSL").arg(root.telemetry.absAltM.toFixed(2))
                                    : qsTr("MSL Unavailable")
                 return qsTr("%1 · %2").arg(relStr).arg(absStr)
             }
-            detail: qsTr("AGL from BMP180 barometer; MSL requires valid 2D/3D GNSS fix")
+            valueColor: (root._linkLive && (root.telemetry.relativeAltValid || root.telemetry.pressureAltitudeValid ||
+                                            root.telemetry.absAltValid))
+                            ? VEGATheme.textPrimary
+                            : VEGATheme.statusNeutral
+            detail: qsTr("AGL from GLOBAL_POSITION_INT #33 or DPS368 HIGHRES_IMU #105; MSL from GNSS 2D/3D fix")
             showDivider: true
         }
 
@@ -128,18 +164,21 @@ VEGAPageShell {
             objectName: "vegaFlightOps_speedRow"
             label: qsTr("Ground Speed & Airspeed")
             value: {
-                if (!root._hasTelemetry) {
-                    return qsTr("Unavailable")
+                if (!root._linkLive) {
+                    return root._unavailableReason
                 }
-                const gsStr = root.telemetry.groundSpeedValid
+                const gsStr = (root.telemetry.groundSpeedValid && isFinite(root.telemetry.groundSpeedMs))
                                   ? qsTr("GS %1 m/s").arg(root.telemetry.groundSpeedMs.toFixed(2))
                                   : qsTr("GS Unavailable")
-                const asStr = root.telemetry.airspeedValid
+                const asStr = (root.telemetry.airspeedValid && isFinite(root.telemetry.airspeedMs))
                                   ? qsTr("AS %1 m/s").arg(root.telemetry.airspeedMs.toFixed(2))
                                   : qsTr("AS Unavailable")
                 return qsTr("%1 · %2").arg(gsStr).arg(asStr)
             }
-            detail: qsTr("Ground speed from GPS_RAW_INT.vel when fixed; VFR_HUD airspeed is not emitted by firmware")
+            valueColor: (root._linkLive && (root.telemetry.groundSpeedValid || root.telemetry.airspeedValid))
+                            ? VEGATheme.textPrimary
+                            : VEGATheme.statusNeutral
+            detail: qsTr("Ground speed from GPS_RAW_INT.vel when fixed; VFR_HUD #74 airspeed is not emitted (never substituted)")
             showDivider: true
         }
 
@@ -147,14 +186,17 @@ VEGAPageShell {
             objectName: "vegaFlightOps_gnssRow"
             label: qsTr("GNSS Fix / Satellites / Position")
             value: {
-                if (!root._hasTelemetry || !root.telemetry.gnssTelemetryValid) {
+                if (!root._linkLive) {
+                    return root._unavailableReason
+                }
+                if (!root.telemetry.gnssTelemetryValid) {
                     return qsTr("Unavailable")
                 }
                 if (!root.telemetry.gnssDetected) {
                     return qsTr("No GNSS Receiver")
                 }
                 const sats = root.telemetry.gnssSatellites >= 0 ? String(root.telemetry.gnssSatellites) : qsTr("--")
-                if (!root.telemetry.gnssFixValid) {
+                if (!root.telemetry.gnssFixValid || !isFinite(root.telemetry.gnssLat) || !isFinite(root.telemetry.gnssLon)) {
                     return qsTr("%1 · %2 sats").arg(root.telemetry.gnssFixLabel).arg(sats)
                 }
                 return qsTr("%1 · %2 sats (%3, %4)")
@@ -163,7 +205,11 @@ VEGAPageShell {
                     .arg(root.telemetry.gnssLat.toFixed(5))
                     .arg(root.telemetry.gnssLon.toFixed(5))
             }
-            detail: qsTr("uBlox NMEA-0183 UART1 receiver")
+            valueColor: (root._linkLive && root.telemetry.gnssFixValid &&
+                         isFinite(root.telemetry.gnssLat) && isFinite(root.telemetry.gnssLon))
+                            ? VEGATheme.statusHealthy
+                            : ((root._linkLive && root.telemetry.gnssDetected) ? VEGATheme.statusWarning : VEGATheme.statusNeutral)
+            detail: qsTr("GPS_RAW_INT #24 from uBlox NMEA-0183 UART1 receiver (INT32_MAX sentinels rejected)")
             showDivider: true
         }
 
@@ -171,10 +217,10 @@ VEGAPageShell {
             objectName: "vegaFlightOps_powerRow"
             label: qsTr("Battery & System Health")
             value: {
-                if (!root._hasTelemetry) {
-                    return qsTr("Unavailable")
+                if (!root._linkLive) {
+                    return root._unavailableReason
                 }
-                const voltStr = root.telemetry.batteryVoltageValid
+                const voltStr = (root.telemetry.batteryVoltageValid && isFinite(root.telemetry.batteryVoltageV))
                                     ? qsTr("%1 V").arg(root.telemetry.batteryVoltageV.toFixed(2))
                                     : qsTr("Voltage Unavailable")
                 const hlthStr = root.telemetry.sysHealthValid
@@ -182,6 +228,13 @@ VEGAPageShell {
                                     : root.telemetry.systemStatusLabel
                 return qsTr("%1 · Current/SoC Unsupported · Health: %2").arg(voltStr).arg(hlthStr)
             }
+            valueColor: !root._linkLive
+                            ? VEGATheme.statusNeutral
+                            : ((root.telemetry.sysHealthValid && root.telemetry.sysHealthCode >= 2)
+                                   ? VEGATheme.statusFault
+                                   : ((root.telemetry.sysHealthValid && root.telemetry.sysHealthCode === 1)
+                                          ? VEGATheme.statusWarning
+                                          : VEGATheme.textPrimary))
             detail: root._hasTelemetry && root.telemetry.linkActive
                         ? (root.telemetry.telemetryStale
                                ? qsTr("Telemetry Stale — no periodic HEARTBEAT/SYS_STATUS received within timeout")
@@ -193,7 +246,7 @@ VEGAPageShell {
         }
     }
 
-    // 2. Telemetry Integrity & Availability (Phase 5 advanced monitoring)
+    // 2. Telemetry Integrity & Availability
     VEGACard {
         objectName: "vegaFlightOps_integrityCard"
         Layout.fillWidth: true
@@ -215,7 +268,10 @@ VEGAPageShell {
                 return root.telemetry.telemetryStale ? qsTr("Stale · %1").arg(ageText)
                                                      : qsTr("Fresh · %1").arg(ageText)
             }
-            valueColor: (root._hasTelemetry && root._linkLive) ? VEGATheme.accent : VEGATheme.textSecondary
+            valueColor: (root._hasTelemetry && root._linkLive) ? VEGATheme.statusHealthy
+                                                               : ((root._hasTelemetry && root.telemetry.telemetryStale)
+                                                                      ? VEGATheme.statusWarning
+                                                                      : VEGATheme.statusNeutral)
             detail: qsTr("Freshness watchdog runs on the shared telemetry model; a live link with a suspended stream is reported as stale, not disconnected")
             showDivider: true
         }
@@ -306,9 +362,9 @@ VEGAPageShell {
         VEGAKeyValueRow {
             objectName: "vegaFlightOps_unavailableFieldsRow"
             label: qsTr("Explicitly Unavailable Fields")
-            value: qsTr("Airspeed · Throttle · Climb rate · Battery current · State of charge")
-            valueColor: VEGATheme.muted
-            detail: qsTr("VFR_HUD is not emitted by VEGA firmware, so these fields are never estimated")
+            value: qsTr("Airspeed · Throttle · Climb rate · Battery current · State of charge · Magnetometer")
+            valueColor: VEGATheme.statusNeutral
+            detail: qsTr("VFR_HUD #74 is not emitted (no airspeed substitution), SYS_STATUS sends current=-1 / remaining=255, and MAG_SUPPORTED=0")
             showDivider: false
         }
     }
@@ -326,8 +382,8 @@ VEGAPageShell {
                        ? qsTr("Passing")
                        : qsTr("Pending / Unhealthy")
             valueColor: (root._linkLive && root.telemetry.imuTelemetryValid && root.telemetry.baroTelemetryValid)
-                            ? VEGATheme.accent
-                            : VEGATheme.warningText
+                            ? VEGATheme.statusHealthy
+                            : VEGATheme.statusWarning
             showDivider: true
         }
 
@@ -339,8 +395,8 @@ VEGAPageShell {
                               : qsTr("0x%1 · %2 blocker(s)")
                                     .arg(root.telemetry.prearmMask.toString(16).toUpperCase().padStart(4, "0"))
                                     .arg(root.telemetry.prearmBlockers.length))
-                       : qsTr("Unavailable")
-            valueColor: root._prearmClear ? VEGATheme.accent : VEGATheme.warningText
+                       : root._unavailableReason
+            valueColor: root._prearmClear ? VEGATheme.statusHealthy : VEGATheme.statusWarning
             showDivider: true
         }
 
@@ -349,7 +405,7 @@ VEGAPageShell {
             value: qsTr("MOTOR_ENABLE=%1 · FLIGHT_UNLOCK=%2")
                        .arg(root._motorEnabled ? 1 : 0)
                        .arg(root._flightUnlocked ? 1 : 0)
-            valueColor: (root._motorEnabled && root._flightUnlocked) ? VEGATheme.accent : VEGATheme.warningText
+            valueColor: (root._motorEnabled && root._flightUnlocked) ? VEGATheme.statusHealthy : VEGATheme.statusWarning
             showDivider: true
         }
 
@@ -438,7 +494,7 @@ VEGAPageShell {
             QGCButton {
                 objectName: "vegaFlightOps_btnHold"
                 text: qsTr("Hold / Loiter")
-                enabled: root._linkLive && root.telemetry.gnssFixValid
+                enabled: root._canLoiter
                 onClicked: {
                     if (root.activeVehicle) {
                         root.activeVehicle.setFlightMode(qsTr("Loiter"))
@@ -516,13 +572,31 @@ VEGAPageShell {
             QGCButton {
                 objectName: "vegaFlightOps_btnSetHome"
                 text: qsTr("Set Home Here (179)")
-                enabled: root._linkLive && !root.telemetry.armed && root.telemetry.gnssFixValid
+                enabled: root._hbLive && !root.telemetry.armed && root.telemetry.gnssFixValid
                 onClicked: {
                     if (root.activeVehicle) {
                         root.activeVehicle.sendMavCommand(root.activeVehicle.defaultComponentId(), 179, true, 1.0)
                     }
                 }
             }
+        }
+
+        VEGAKeyValueRow {
+            objectName: "vegaFlightOps_lastCmdRow"
+            label: qsTr("Last Command Result")
+            value: (root._hasTelemetry && root.telemetry.commandHistory.length > 0)
+                       ? qsTr("[%1] %2 — %3")
+                             .arg(root.telemetry.commandHistory[0].resultLabel)
+                             .arg(root.telemetry.commandHistory[0].commandName)
+                             .arg(root.telemetry.commandHistory[0].detail)
+                       : qsTr("No command sent in this session")
+            valueColor: (root._hasTelemetry && root.telemetry.commandHistory.length > 0)
+                            ? (root.telemetry.commandHistory[0].isError
+                                   ? VEGATheme.statusFault
+                                   : VEGATheme.statusHealthy)
+                            : VEGATheme.statusNeutral
+            detail: qsTr("Matches firmware COMMAND_ACK (#77), timeout, and duplicate-queue detection")
+            showDivider: false
         }
     }
 
@@ -561,8 +635,8 @@ VEGAPageShell {
             QGCButton {
                 objectName: "vegaFlightOps_btnMissionClear"
                 text: qsTr("Clear Vehicle Mission")
-                enabled: Boolean(root._linkLive && root.activeVehicle && root.activeVehicle.missionManager &&
-                                 !root.activeVehicle.missionManager.inProgress)
+                enabled: Boolean(root._hbLive && !root.telemetry.armed && root.activeVehicle &&
+                                 root.activeVehicle.missionManager && !root.activeVehicle.missionManager.inProgress)
                 onClicked: root.activeVehicle.missionManager.removeAll()
             }
 
@@ -666,7 +740,7 @@ VEGAPageShell {
         }
 
         contentItem: QGCLabel {
-            text: qsTr("This sends MAV_CMD_DO_FLIGHTTERMINATION (185), immediately disarming the autopilot and cutting all ESC PWM outputs to MIX_MIN_US.")
+            text: qsTr("This sends MAV_CMD_DO_FLIGHTTERMINATION (185), immediately disarming the autopilot, clearing any active motor test, switching to Stabilize, and cutting motor outputs to idle.")
             color: VEGATheme.errorText
             wrapMode: Text.WordWrap
         }
@@ -739,7 +813,7 @@ VEGAPageShell {
                         anchors.top: parent.top
                         anchors.bottom: parent.bottom
                         width: 2
-                        color: cmdCard.modelData.isError ? VEGATheme.accent : VEGATheme.borderSubtle
+                        color: cmdCard.modelData.isError ? VEGATheme.statusFault : VEGATheme.statusHealthy
                     }
 
                     ColumnLayout {
@@ -759,7 +833,7 @@ VEGAPageShell {
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
                                 text: qsTr("[%1] %2").arg(cmdCard.modelData.resultLabel).arg(cmdCard.modelData.commandName)
-                                color: cmdCard.modelData.isError ? VEGATheme.accent : VEGATheme.textPrimary
+                                color: cmdCard.modelData.isError ? VEGATheme.statusFault : VEGATheme.statusHealthy
                                 font.pointSize: ScreenTools.smallFontPointSize
                                 font.bold: true
                                 elide: Text.ElideRight

@@ -73,8 +73,13 @@ VEGAPageShell {
 
     VEGAPhaseNoticeBanner {
         Layout.fillWidth: true
-        title: qsTr("Phase 3 RC Normalization Active (Motor Output Bench-Locked)")
-        message: qsTr("SBUS channel values normalize through RC_MAP_*, RC1..4_{MIN,MAX,TRIM,REV}, and RC_DEADZONE_US with FS_RC_MS link-loss detection. Start calibration locks arming (PREARM_MSK CALIB) while recording min/max/trim bounds.")
+        severity: root._port === 0 ? "warning" : (root._active ? "healthy" : "info")
+        title: root._port === 0
+                   ? qsTr("SBUS Input Disabled in Current Firmware Build (RC_PROTO_CAP = 0)")
+                   : qsTr("RC Normalization & Calibration Ready")
+        message: root._port === 0
+                     ? qsTr("The connected firmware does not enable an SBUS UART port (RC_PROTO_CAP = 0), so RC channels are reported as unavailable (UINT16_MAX). Flash an SBUS-enabled build with verified external inverter wiring to receive live channels.")
+                     : qsTr("SBUS channel values normalize through RC_MAP_*, RC1..4_{MIN,MAX,TRIM,REV}, and RC_DEADZONE_US with FS_RC_MS link-loss detection. Start calibration locks arming (PREARM_MSK CALIB) while recording min/max/trim bounds.")
     }
 
     GridLayout {
@@ -107,6 +112,9 @@ VEGAPageShell {
                 label: qsTr("Receiver state")
                 valueObjectName: "vegaRadio_sbusStatus"
                 value: {
+                    if (root._port === 0) {
+                        return qsTr("Unsupported / disabled (RC_PROTO_CAP = 0)")
+                    }
                     if (!root._fresh) {
                         return qsTr("No fresh data / RC lost")
                     }
@@ -115,6 +123,8 @@ VEGAPageShell {
                     }
                     return root._state >= 0 ? root._stateLabels[root._state] : qsTr("Unavailable")
                 }
+                valueColor: root._active ? VEGATheme.statusHealthy
+                                         : (root._port === 0 ? VEGATheme.statusNeutral : VEGATheme.statusWarning)
                 showDivider: true
             }
 

@@ -1,5 +1,7 @@
 #include "VehicleVibrationFactGroup.h"
 
+#include <cmath>
+
 #include "MAVLinkLib.h"
 #include "Vehicle.h"
 
@@ -29,9 +31,15 @@ void VehicleVibrationFactGroup::handleMessage(Vehicle *vehicle, const mavlink_me
     mavlink_vibration_t vibration{};
     mavlink_msg_vibration_decode(&message, &vibration);
 
-    xAxis()->setRawValue(vibration.vibration_x);
-    yAxis()->setRawValue(vibration.vibration_y);
-    zAxis()->setRawValue(vibration.vibration_z);
+    if (!std::isfinite(vibration.vibration_x) ||
+        !std::isfinite(vibration.vibration_y) ||
+        !std::isfinite(vibration.vibration_z)) {
+        return;
+    }
+
+    xAxis()->setRawValue(qMax(0.0f, vibration.vibration_x));
+    yAxis()->setRawValue(qMax(0.0f, vibration.vibration_y));
+    zAxis()->setRawValue(qMax(0.0f, vibration.vibration_z));
     clipCount1()->setRawValue(vibration.clipping_0);
     clipCount2()->setRawValue(vibration.clipping_1);
     clipCount3()->setRawValue(vibration.clipping_2);

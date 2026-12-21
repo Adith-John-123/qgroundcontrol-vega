@@ -45,6 +45,20 @@ VEGAPageShell {
         VEGAKeyValueRow {
             label: qsTr("Custom Firmware Identity")
             value: root._hasCaps ? root.capabilities.firmwareIdentityString : qsTr("Unknown")
+            showStatus: root._hasCaps
+            statusState: (root.activeVehicle && root.activeVehicle.vegaFirmware)
+                             ? VEGACapabilityModel.Connected
+                             : VEGACapabilityModel.NotYetVerified
+            statusLabel: (root.activeVehicle && root.activeVehicle.vegaFirmware)
+                             ? qsTr("Compatible")
+                             : qsTr("Unverified")
+            showDivider: true
+        }
+
+        VEGAKeyValueRow {
+            label: qsTr("Board & Bootloader Platform")
+            value: qsTr("VEGA ARIES v3.0 · THEJAS32 (board_id 0x4133)")
+            detail: qsTr("Stage-2 VBL2 bootloader (0x00210000 load addr, max slot 0x2B000 / 176,128 B). Legacy VBL1 uploaders are incompatible and not used.")
             showDivider: true
         }
 

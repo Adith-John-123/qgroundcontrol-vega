@@ -1,9 +1,11 @@
 #include "VEGAVehicleConfigUITest.h"
 
+#include <QtCore/QDir>
 #include <QtCore/QPointer>
 #include <QtCore/QRegularExpression>
 #include <QtQuick/QQuickItem>
 #include <QtQuick/QQuickWindow>
+#include <QtTest/QSignalSpy>
 #include <QtTest/QTest>
 
 #include "AutoPilotPlugin.h"
@@ -68,6 +70,10 @@ void VEGAVehicleConfigUITest::_testVegaConfigAllSections()
                 QStringLiteral("firmware"),
             };
 
+            const QString captureDir = qEnvironmentVariable("QGC_VEGA_CAPTURE_DIR");
+            if (!captureDir.isEmpty()) {
+                QVERIFY(QDir().mkpath(captureDir));
+            }
             for (const QString& sectionId : kAllSectionIds) {
                 const QString navObjName = QStringLiteral("vegaConfig_nav_") + sectionId;
                 QQuickItem* const navBtn = findVisibleItem(_rootItem, navObjName, 3000);
@@ -92,6 +98,20 @@ void VEGAVehicleConfigUITest::_testVegaConfigAllSections()
                 if (sectionId == QLatin1String("parameters")) {
                     QVERIFY2(findVisibleItem(_rootItem, QStringLiteral("vegaParams_row_GYRO_BIAS_X_MDPS"), 3000),
                              "VEGA Parameters ListView initial row did not finish incubating");
+                }
+                if (!captureDir.isEmpty()) {
+                    for (const QSize size : {QSize(1366, 768), QSize(1600, 900), QSize(1920, 1080)}) {
+                        _window->resize(size);
+                        QTRY_COMPARE_WITH_TIMEOUT(_window->size(), size, TestTimeout::mediumMs());
+                        QSignalSpy rendered(_window, &QQuickWindow::frameSwapped);
+                        _window->update();
+                        QVERIFY(rendered.wait(TestTimeout::mediumMs()));
+                        const QImage image = _window->grabWindow();
+                        QVERIFY(!image.isNull());
+                        const QString file = QStringLiteral("%1/%2-%3x%4.png")
+                                                 .arg(captureDir, sectionId).arg(size.width()).arg(size.height());
+                        QVERIFY2(image.save(file), qPrintable(file));
+                    }
                 }
             }
 

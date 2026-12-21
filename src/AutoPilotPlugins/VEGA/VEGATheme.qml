@@ -6,7 +6,8 @@ import QGroundControl
 import QGroundControl.Controls
 
 /// VEGA design tokens anchored to QGC's native palette.
-/// QGC's accent blue is the only accent colour; status text stays neutral.
+/// Semantic status colors: green (healthy), amber (warning), red (fault),
+/// blue (informational), grey (unavailable / unsupported).
 QtObject {
     id: root
 
@@ -18,6 +19,7 @@ QtObject {
     readonly property color bgPrimary: palette.window
     readonly property color bgSecondary: palette.windowPanel
     readonly property color bgElevated: palette.windowCard
+    readonly property color bgCardHeader: palette.windowInset
     readonly property color bgInset: palette.windowInset
     readonly property color borderSubtle: palette.borderSubtle
     readonly property color borderDivider: palette.borderSubtle
@@ -27,6 +29,13 @@ QtObject {
     readonly property color textSecondary: palette.textSecondary
     readonly property color muted: Qt.rgba(palette.textSecondary.r, palette.textSecondary.g, palette.textSecondary.b, 0.8)
 
+    // Semantic status colours (aerospace hierarchy)
+    readonly property color statusHealthy: palette.colorGreen
+    readonly property color statusWarning: palette.warningIndicator
+    readonly property color statusFault: palette.errorText
+    readonly property color statusInfo: palette.accent
+    readonly property color statusNeutral: muted
+
     // QGC accent blue for selection, focus and emphasis
     readonly property color accent: palette.accent
     readonly property color accentSubtle: palette.accentSubtle
@@ -35,6 +44,8 @@ QtObject {
     readonly property color errorText: palette.errorText
     readonly property color warningIndicator: palette.warningIndicator
     readonly property color indicatorText: palette.indicatorText
+    readonly property color badgePassFg: statusHealthy
+    readonly property color badgeFailFg: statusFault
 
     // Consistent layout and spacing tokens
     readonly property real pageMarginH: Math.round(ScreenTools.defaultFontPixelWidth * 1.6)
@@ -51,6 +62,23 @@ QtObject {
     readonly property real formLabelWidth: Math.round(ScreenTools.defaultFontPixelWidth * 16)
     readonly property real twoColBreakpoint: Math.round(ScreenTools.defaultFontPixelWidth * 124)
     readonly property real subgridBreakpoint: Math.round(ScreenTools.defaultFontPixelWidth * 74)
+
+    function stateColor(state) {
+        switch (state) {
+        case VEGACapabilityModel.Available:
+        case VEGACapabilityModel.Connected:
+            return root.statusHealthy
+        case VEGACapabilityModel.Supported:
+            return root.statusInfo
+        case VEGACapabilityModel.NotYetVerified:
+            return root.statusWarning
+        case VEGACapabilityModel.Unsupported:
+        case VEGACapabilityModel.NotDetected:
+        case VEGACapabilityModel.Unknown:
+        default:
+            return root.statusNeutral
+        }
+    }
 
     function stateLabel(state) {
         switch (state) {

@@ -47,8 +47,10 @@ ColumnLayout {
         }
     }
 
+    readonly property bool hasRoom: chartController.chartFields.length < _seriesColors.length
+
     function roomForNewDimension() {
-        return chartController.chartFields.length < _seriesColors.length
+        return hasRoom
     }
 
     MAVLinkChartController {
@@ -61,33 +63,44 @@ ColumnLayout {
     // -------------------------------------------------------------------------
     // Header: Scale / Range controls + active field labels
     // -------------------------------------------------------------------------
-    Row {
+    RowLayout {
+        Layout.fillWidth: true
         spacing: ScreenTools.defaultFontPixelWidth
 
         ColumnLayout {
+            spacing: ScreenTools.defaultFontPixelHeight * 0.25
+
             LabelledComboBox {
                 label: qsTr("Scale")
-                model: inspectorController.timeScales
+                model: chartView.inspectorController.timeScales
                 currentIndex: chartController.rangeXIndex
                 onActivated: (index) => { chartController.rangeXIndex = index }
             }
 
             LabelledComboBox {
                 label: qsTr("Range")
-                model: inspectorController.rangeList
+                model: chartView.inspectorController.rangeList
                 currentIndex: chartController.rangeYIndex
                 onActivated: (index) => { chartController.rangeYIndex = index }
             }
         }
 
         ColumnLayout {
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
             spacing: 0
 
             Repeater {
                 model: chartController.chartFields
 
                 QGCLabel {
+                    required property var modelData
+                    required property int index
+
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     text: modelData.label
+                    elide: Text.ElideRight
                     color: index < _graphsView.seriesList.length ? _graphsView.seriesList[index].color : qgcPal.textPrimary
                     font.pointSize: ScreenTools.smallFontPointSize
                 }

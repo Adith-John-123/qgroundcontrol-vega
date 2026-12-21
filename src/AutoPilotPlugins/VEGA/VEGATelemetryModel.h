@@ -46,6 +46,10 @@ class VEGATelemetryModel : public QObject
     Q_PROPERTY(quint64 hostRxCount READ hostRxCount NOTIFY telemetryChanged)
     Q_PROPERTY(quint64 hostLossCount READ hostLossCount NOTIFY telemetryChanged)
     Q_PROPERTY(double hostLossPercent READ hostLossPercent NOTIFY telemetryChanged)
+    Q_PROPERTY(bool heartbeatFresh READ heartbeatFresh NOTIFY telemetryChanged)
+    Q_PROPERTY(int rxErrors READ rxErrors NOTIFY telemetryChanged)
+    Q_PROPERTY(qint64 rcAgeMs READ rcAgeMs NOTIFY telemetryChanged)
+    Q_PROPERTY(bool pressureAltitudeValid READ pressureAltitudeValid NOTIFY telemetryChanged)
     Q_PROPERTY(bool armed READ armed NOTIFY telemetryChanged)
     Q_PROPERTY(int baseMode READ baseMode NOTIFY telemetryChanged)
     Q_PROPERTY(quint32 customMode READ customMode NOTIFY telemetryChanged)
@@ -232,6 +236,14 @@ public:
         return _lastTelemetryTimer.isValid() ? _lastTelemetryTimer.elapsed() : -1;
     }
 
+    [[nodiscard]] bool heartbeatFresh() const
+    {
+        return _linkActive && !_telemetryStale && _lastHeartbeatTimer.isValid()
+               && _lastHeartbeatTimer.elapsed() < _staleTimeoutMs;
+    }
+    [[nodiscard]] int rxErrors() const { return _rxErrors; }
+    [[nodiscard]] qint64 rcAgeMs() const { return _rcTimer.isValid() ? _rcTimer.elapsed() : -1; }
+    [[nodiscard]] bool pressureAltitudeValid() const { return _pressureAltitudeValid; }
     [[nodiscard]] qint64 lastHeartbeatAgeMs() const { return _lastHeartbeatAgeMs; }
 
     [[nodiscard]] double heartbeatIntervalMs() const { return _heartbeatIntervalMs; }
@@ -582,6 +594,12 @@ private:
     QElapsedTimer _rxClock;
     QElapsedTimer _statsEmitTimer;
     QElapsedTimer _lastHeartbeatTimer;
+    QHash<uint32_t, QElapsedTimer> _streamTimers;
+    QHash<QString, QElapsedTimer> _metricTimers;
+    int _rxErrors = -1;
+    bool _pressureAltitudeValid = false;
+    bool _imuHealthy = false;
+    bool _baroHealthy = false;
     QTimer _staleWatchdogTimer;
 
     bool _rxSeqInitialized = false;
